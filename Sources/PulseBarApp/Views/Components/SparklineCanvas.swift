@@ -68,7 +68,6 @@ public struct SparklineCanvas: View {
                 )
             }
         }
-        .drawingGroup(opaque: false)
     }
 
     private static func makePath(samples: [Float], size: CGSize, maxVal: Float) -> Path {

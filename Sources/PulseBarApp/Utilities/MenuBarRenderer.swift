@@ -668,13 +668,31 @@ enum MenuBarRenderer {
         (text as NSString).draw(at: NSPoint(x: drawX, y: drawY), withAttributes: attrs)
     }
 
+    private static var symbolCache: [String: NSImage] = [:]
+    private static let maxCachedSymbols = 48
+
+    static func purgeSymbolCache() {
+        symbolCache.removeAll(keepingCapacity: false)
+    }
+
     private static func tintedSymbol(_ name: String, pointSize: CGFloat, weight: NSFont.Weight = .semibold, color: NSColor) -> NSImage? {
-        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        let roundedPt = (pointSize * 2.0).rounded() / 2.0
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        (color.usingColorSpace(.sRGB) ?? color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let key = "\(name)|\(roundedPt)|\(weight.rawValue)|\(Int(r * 255)):\(Int(g * 255)):\(Int(b * 255)):\(Int(a * 255))"
+        if let cached = symbolCache[key] {
+            return cached
+        }
+        let cfg = NSImage.SymbolConfiguration(pointSize: roundedPt, weight: weight)
             .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
         guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) else {
             return nil
         }
         img.isTemplate = false
+        if symbolCache.count >= maxCachedSymbols {
+            symbolCache.removeAll(keepingCapacity: false)
+        }
+        symbolCache[key] = img
         return img
     }
 

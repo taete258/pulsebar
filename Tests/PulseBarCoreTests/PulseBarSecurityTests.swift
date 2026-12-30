@@ -78,7 +78,7 @@ struct PulseBarSecurityTests {
         #expect(clean.activeInterval >= 0.5)
         #expect(clean.idleInterval >= 1.0)
         #expect(clean.electricityRatePerKWh == 0.0)
-        #expect(clean.electricityUpdateInterval >= 5.0)
+        #expect(clean.electricityUpdateInterval == 3600.0)
         #expect(clean.historyRetentionMinutes == 60)
         #expect(clean.widgets.count == WidgetKind.allCases.count)
         #expect(clean.widgets.allSatisfy { $0.columnSpan == 1 || $0.columnSpan == 2 })
@@ -197,6 +197,47 @@ struct PulseBarSecurityTests {
         )
         #expect(afterMidnight.todayKWh == 0)
         #expect(abs(afterMidnight.monthKWh - 0.0005) < 0.00001)
+    }
+
+    @Test("EnergyCostTracker hourly/daily refresh keeps every sample, writes hourly, and saves on quit")
+    func energyTrackerSlowRefresh() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("PulseBarEnergy-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        let t0 = cal.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 21))!
+
+        for interval in [3600.0, 86_400.0] {
+            let root = tmp.appendingPathComponent("\(Int(interval))")
+            var settings = AppSettings()
+            settings.electricityCostEnabled = true
+            settings.electricityUpdateInterval = interval
+            #expect(settings.sanitized().electricityUpdateInterval == interval)
+            let tracker = EnergyCostTracker(storageRoot: root, now: t0)
+            func sample(minute: Int) -> ElectricityCostSnapshot {
+                tracker.recordSample(currentUseWatts: 60, currentChargeWatts: 0, isExternalPower: true, settings: settings, now: t0.addingTimeInterval(Double(minute) * 60))
+            }
+            func saved() throws -> Double {
+                try #require(try SecureAppStorage.readSecureJSON(PersistedEnergyLedger.self, filename: "energy_ledger.json", customRoot: root)).todayKWh
+            }
+
+            for m in 0...59 { #expect(sample(minute: m).todayKWh == 0) }
+            #expect(try saved() == 0)
+            // 60 W for 60 minutes = 0.06 kWh
+            #expect(abs(sample(minute: 60).todayKWh - (interval == 3600 ? 0.06 : 0)) < 1e-9)
+            #expect(abs(try saved() - 0.06) < 1e-9)
+
+            for m in 61...90 { _ = sample(minute: m) }
+            #expect(abs(try saved() - 0.06) < 1e-9)
+            tracker.persistNow(now: t0.addingTimeInterval(90 * 60))
+            #expect(abs(try saved() - 0.09) < 1e-9)
+
+            // Crossing midnight (minute 180) refreshes even when the daily interval has not elapsed
+            for m in 91...179 { _ = sample(minute: m) }
+            let nextDay = sample(minute: 180)
+            #expect(nextDay.todayKWh < 0.002)
+            #expect(abs(nextDay.monthKWh - 0.18) < 1e-9)
+        }
     }
 
     @Test("100-iteration Mach/IOKit collector stress audit leaks zero Mach ports or VM pages")
@@ -364,6 +405,64 @@ struct PulseBarSecurityTests {
         #expect(result.agy.weeklyWindow.used == 1)
         #expect(result.agy.weeklyWindow.resetAt != nil)
         #expect(result.daily7d.count == 7)
+    }
+
+    @Test("AIUsageCollector counts each Claude message once across lines, files, and truncated tails")
+    func aiClaudeUsageDeduplication() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("PulseBarAI-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+
+        let now = Date()
+        let iso = ISO8601DateFormatter().string(from: now)
+        func line(id: String?, input: Int, output: Int, cache: Int) -> String {
+            let idField = id.map { "\"id\":\"\($0)\"," } ?? ""
+            return "{\"timestamp\":\"\(iso)\",\"message\":{\(idField)\"model\":\"claude-test\",\"usage\":{\"input_tokens\":\(input),\"output_tokens\":\(output),\"cache_read_input_tokens\":\(cache)}}}"
+        }
+        func scan() -> ClaudeCodeStats {
+            var settings = AppSettings()
+            settings.aiTrackingEnabled = true
+            settings.aiClaudeCodeEnabled = true
+            settings.aiAGYCLIEnabled = false
+            settings.aiOllamaEnabled = false
+            return AIUsageCollector(claudeProjectsURL: tmp, enableAGYCLIExec: false)
+                .sample(settings: settings, now: now, forceRefresh: true).claude
+        }
+
+        // msg_a: partial line, final line, then a smaller repeat. Lines without an id are each counted.
+        let first = [
+            line(id: "msg_a", input: 100, output: 1, cache: 10),
+            line(id: "msg_a", input: 100, output: 50, cache: 10),
+            line(id: "msg_a", input: 100, output: 20, cache: 10),
+            line(id: nil, input: 7, output: 0, cache: 0),
+            line(id: nil, input: 7, output: 0, cache: 0)
+        ].joined(separator: "\n")
+        try Data(first.utf8).write(to: tmp.appendingPathComponent("a.jsonl"))
+        // A resumed session repeats msg_a and adds msg_b.
+        let second = [
+            line(id: "msg_a", input: 100, output: 50, cache: 10),
+            line(id: "msg_b", input: 200, output: 30, cache: 5)
+        ].joined(separator: "\n")
+        try Data(second.utf8).write(to: tmp.appendingPathComponent("b.jsonl"))
+
+        let stats = scan()
+        #expect(stats.inputTokensToday == 314)
+        #expect(stats.outputTokensToday == 80)
+        #expect(stats.cacheReadTokensToday == 15)
+        #expect(stats.totalTokens7d == 394)
+        #expect(stats.fiveHourWindow.used == 394)
+        #expect(stats.weeklyWindow.used == 394)
+        #expect(stats.sessionsToday == 2)
+
+        // The 4 MB tail starts inside a 3-byte Thai character; the lines after it must still count.
+        let tailLine = "\n" + line(id: "msg_c", input: 1000, output: 0, cache: 0)
+        let cap = 4 * 1024 * 1024
+        let thaiCount = cap / 3 + 1
+        let padding = String(repeating: "x", count: (cap - tailLine.utf8.count) % 3 == 0 ? 1 : 0)
+        let big = Data((String(repeating: "ก", count: thaiCount) + padding + tailLine).utf8)
+        #expect(String(data: big.suffix(cap), encoding: .utf8) == nil)
+        try big.write(to: tmp.appendingPathComponent("c.jsonl"))
+        #expect(scan().inputTokensToday == 1314)
     }
 
     @Test("AIUsageCollector parses real `agy usage --json` quota groups accurately")

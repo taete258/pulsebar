@@ -32,20 +32,21 @@ public final class AppIconCache {
             return cached
         }
 
-        var sourceImage: NSImage?
-        if let running = NSRunningApplication(processIdentifier: entry.pid), let ic = running.icon {
-            sourceImage = ic
-        } else if let bundlePath = entry.bundlePath, FileManager.default.fileExists(atPath: bundlePath) {
-            sourceImage = NSWorkspace.shared.icon(forFile: bundlePath)
-        } else if !entry.executablePath.isEmpty, entry.executablePath.hasPrefix("/Applications/") {
-            sourceImage = NSWorkspace.shared.icon(forFile: entry.executablePath)
+        let small: NSImage? = autoreleasepool {
+            var sourceImage: NSImage?
+            if let running = NSRunningApplication(processIdentifier: entry.pid), let ic = running.icon {
+                sourceImage = ic
+            } else if let bundlePath = entry.bundlePath, FileManager.default.fileExists(atPath: bundlePath) {
+                sourceImage = NSWorkspace.shared.icon(forFile: bundlePath)
+            } else if !entry.executablePath.isEmpty, entry.executablePath.hasPrefix("/Applications/") {
+                sourceImage = NSWorkspace.shared.icon(forFile: entry.executablePath)
+            }
+            guard let raw = sourceImage else { return nil }
+            return Self.downsample(raw, pointSize: 16, scale: 2)
         }
-
-        guard let raw = sourceImage else {
+        guard let small else {
             return fallbackDaemonIcon
         }
-
-        let small = Self.downsample(raw, pointSize: 16, scale: 2)
         cache.setObject(small, forKey: cacheKey, cost: 4096)
         return small
     }
@@ -58,8 +59,10 @@ public final class AppIconCache {
         if let cached = cache.object(forKey: cacheKey) {
             return cached
         }
-        let raw = NSWorkspace.shared.icon(forFile: bundlePath)
-        let small = Self.downsample(raw, pointSize: 24, scale: 2)
+        let small: NSImage = autoreleasepool {
+            let raw = NSWorkspace.shared.icon(forFile: bundlePath)
+            return Self.downsample(raw, pointSize: 24, scale: 2)
+        }
         cache.setObject(small, forKey: cacheKey, cost: 9216)
         return small
     }

@@ -94,7 +94,7 @@ public struct SettingsWindowView: View {
                     Text("PulseBar Settings")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(PulseTheme.textPrimary)
-                    Text("v1.0 · Zero-Dep")
+                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev") · Zero-Dep")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(PulseTheme.textSecondary)
                 }
@@ -345,13 +345,13 @@ public struct SettingsWindowView: View {
                         Text("Cost Update Frequency")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(PulseTheme.textPrimary)
-                        Text("How often Power views recalculate & refresh energy cost")
+                        Text("Background refresh rate; also refreshes when you open PulseBar")
                             .font(.system(size: 11))
                             .foregroundStyle(PulseTheme.textSecondary)
                     }
                     Spacer()
                     segmentedSecondsPicker(
-                        options: [(5.0, "5s"), (15.0, "15s"), (30.0, "30s"), (60.0, "1m"), (300.0, "5m")],
+                        options: [(3600.0, "1 hr"), (86_400.0, "1 day")],
                         selection: coordinator.settings.electricityUpdateInterval
                     ) { coordinator.settings.electricityUpdateInterval = $0 }
                 }

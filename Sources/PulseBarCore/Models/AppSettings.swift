@@ -174,7 +174,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var electricityCostEnabled: Bool = false
     public var electricityCurrency: ElectricityCurrency = .thb
     public var electricityRatePerKWh: Double = 4.18
-    public var electricityUpdateInterval: Double = 30.0
+    public var electricityUpdateInterval: Double = 3600.0
 
     // Optional Local-First AI Usage Tracking (Claude Code CLI, AGY CLI, Ollama Local)
     public var aiTrackingEnabled: Bool = false
@@ -272,9 +272,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         )
         copy.electricityUpdateInterval = SafeArithmetic.clampFinite(
             electricityUpdateInterval,
-            min: 5.0,
-            max: 300.0,
-            fallback: 30.0
+            min: 3600.0,
+            max: 86_400.0,
+            fallback: 3600.0
         )
 
         // Strict bounds for local AI polling & Ollama loopback port
