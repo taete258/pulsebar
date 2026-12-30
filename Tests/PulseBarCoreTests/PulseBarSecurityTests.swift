@@ -366,6 +366,64 @@ struct PulseBarSecurityTests {
         #expect(result.daily7d.count == 7)
     }
 
+    @Test("AIUsageCollector counts each Claude message once across lines, files, and truncated tails")
+    func aiClaudeUsageDeduplication() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("PulseBarAI-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+
+        let now = Date()
+        let iso = ISO8601DateFormatter().string(from: now)
+        func line(id: String?, input: Int, output: Int, cache: Int) -> String {
+            let idField = id.map { "\"id\":\"\($0)\"," } ?? ""
+            return "{\"timestamp\":\"\(iso)\",\"message\":{\(idField)\"model\":\"claude-test\",\"usage\":{\"input_tokens\":\(input),\"output_tokens\":\(output),\"cache_read_input_tokens\":\(cache)}}}"
+        }
+        func scan() -> ClaudeCodeStats {
+            var settings = AppSettings()
+            settings.aiTrackingEnabled = true
+            settings.aiClaudeCodeEnabled = true
+            settings.aiAGYCLIEnabled = false
+            settings.aiOllamaEnabled = false
+            return AIUsageCollector(claudeProjectsURL: tmp, enableAGYCLIExec: false)
+                .sample(settings: settings, now: now, forceRefresh: true).claude
+        }
+
+        // msg_a: partial line, final line, then a smaller repeat. Lines without an id are each counted.
+        let first = [
+            line(id: "msg_a", input: 100, output: 1, cache: 10),
+            line(id: "msg_a", input: 100, output: 50, cache: 10),
+            line(id: "msg_a", input: 100, output: 20, cache: 10),
+            line(id: nil, input: 7, output: 0, cache: 0),
+            line(id: nil, input: 7, output: 0, cache: 0)
+        ].joined(separator: "\n")
+        try Data(first.utf8).write(to: tmp.appendingPathComponent("a.jsonl"))
+        // A resumed session repeats msg_a and adds msg_b.
+        let second = [
+            line(id: "msg_a", input: 100, output: 50, cache: 10),
+            line(id: "msg_b", input: 200, output: 30, cache: 5)
+        ].joined(separator: "\n")
+        try Data(second.utf8).write(to: tmp.appendingPathComponent("b.jsonl"))
+
+        let stats = scan()
+        #expect(stats.inputTokensToday == 314)
+        #expect(stats.outputTokensToday == 80)
+        #expect(stats.cacheReadTokensToday == 15)
+        #expect(stats.totalTokens7d == 394)
+        #expect(stats.fiveHourWindow.used == 394)
+        #expect(stats.weeklyWindow.used == 394)
+        #expect(stats.sessionsToday == 2)
+
+        // The 4 MB tail starts inside a 3-byte Thai character; the lines after it must still count.
+        let tailLine = "\n" + line(id: "msg_c", input: 1000, output: 0, cache: 0)
+        let cap = 4 * 1024 * 1024
+        let thaiCount = cap / 3 + 1
+        let padding = String(repeating: "x", count: (cap - tailLine.utf8.count) % 3 == 0 ? 1 : 0)
+        let big = Data((String(repeating: "ก", count: thaiCount) + padding + tailLine).utf8)
+        #expect(String(data: big.suffix(cap), encoding: .utf8) == nil)
+        try big.write(to: tmp.appendingPathComponent("c.jsonl"))
+        #expect(scan().inputTokensToday == 1314)
+    }
+
     @Test("AIUsageCollector parses real `agy usage --json` quota groups accurately")
     func agyLiveUsageJSONParsing() {
         let sample = """
