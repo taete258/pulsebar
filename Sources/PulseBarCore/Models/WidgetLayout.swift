@@ -60,6 +60,19 @@ public extension Array where Element == WidgetLayoutItem {
         WidgetKind.allCases.map { WidgetLayoutItem(kind: $0) }
     }
 
+    /// Enabled sections as popover rows: a full-width section alone, or up to two half-width ones.
+    var packedRows: [[WidgetLayoutItem]] {
+        var rows = [[WidgetLayoutItem]]()
+        for item in self where item.isEnabled {
+            if item.columnSpan == 1, let last = rows.last, last.count == 1, last[0].columnSpan == 1 {
+                rows[rows.count - 1].append(item)
+            } else {
+                rows.append([item])
+            }
+        }
+        return rows
+    }
+
     /// Ensures every WidgetKind exists exactly once and spans are strictly 1 or 2.
     func normalizedLayout() -> [WidgetLayoutItem] {
         var seen = Set<WidgetKind>()

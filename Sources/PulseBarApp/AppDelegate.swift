@@ -443,7 +443,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
                 onOpenSettings: { [weak self] in self?.openSettingsWindow() },
                 onQuit: { NSApp.terminate(nil) }
             )
-            popover.contentViewController = NSHostingController(rootView: root)
+            // Taller content scrolls; 20 points leave room for the popover's arrow
+            let maxHeight = (sender.window?.screen?.visibleFrame.height ?? 800) - 20
+            popover.contentViewController = NSHostingController(rootView: CappedHeightLayout(maxHeight: maxHeight) { root })
             coordinator.setPopoverOpen(true)
             popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()

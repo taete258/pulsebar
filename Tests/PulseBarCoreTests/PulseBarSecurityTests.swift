@@ -282,6 +282,42 @@ struct PulseBarSecurityTests {
         }
     }
 
+    @Test("Helper processes are added to their app; other processes stay separate")
+    func groupsProcessesByApp() {
+        func entry(_ pid: Int32, _ name: String, _ bundle: String?, _ cpu: Double, _ mem: UInt64) -> ProcessEntry {
+            ProcessEntry(pid: pid, name: name, executablePath: "/x/\(name)", bundlePath: bundle, cpuPercent: cpu, memoryBytes: mem)
+        }
+        let apps = ProcessCollector.groupByApp([
+            entry(20, "Arc Helper", "/Applications/Arc.app", 30, 200), entry(10, "Arc", "/Applications/Arc.app", 5, 100),
+            entry(30, "node", nil, 1, 10), entry(31, "node", nil, 2, 20)
+        ]).sorted { $0.pid < $1.pid }
+        #expect(apps.map(\.pid) == [10, 30, 31])
+        #expect(apps[0].name == "Arc" && apps[0].cpuPercent == 35 && apps[0].memoryBytes == 300)
+    }
+
+    @Test("Half-width sections pair up; full-width and hidden ones never share a row")
+    func packsPopoverRows() {
+        let items = [
+            WidgetLayoutItem(kind: .cpu, columnSpan: 1), WidgetLayoutItem(kind: .gpu, isEnabled: false, columnSpan: 1),
+            WidgetLayoutItem(kind: .disk, columnSpan: 1), WidgetLayoutItem(kind: .power, columnSpan: 1),
+            WidgetLayoutItem(kind: .memory, columnSpan: 2), WidgetLayoutItem(kind: .ai, columnSpan: 1)
+        ]
+        #expect(items.packedRows.map { $0.map(\.kind) } == [[.cpu, .disk], [.power], [.memory], [.ai]])
+    }
+
+    @Test("Health alerts appear only for real problems, most urgent first")
+    func healthAlerts() {
+        var snap = SystemSnapshot()
+        snap.power.hasBattery = true
+        snap.power.batteryPercent = 10
+        #expect(snap.healthAlerts.isEmpty) // Low but plugged in
+        snap.power.isExternalPowerConnected = false
+        snap.aiUsage.isLowBudgetAlert = true // AI tracking is off
+        #expect(snap.healthAlerts == [.battery])
+        snap.memory.pressureLevel = .critical
+        #expect(snap.healthAlerts == [.memory, .battery])
+    }
+
     @Test("ProcessCollector reports one busy thread as about 100%, like Activity Monitor")
     func processCPUPercentIsPerCore() throws {
         let collector = ProcessCollector()

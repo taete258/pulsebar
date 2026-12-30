@@ -47,6 +47,8 @@ private final class TelemetryWorker: @unchecked Sendable {
         lastProcessTime = nil
         latestSnapshot.topCPUProcesses = []
         latestSnapshot.topMemoryProcesses = []
+        latestSnapshot.topCPUApps = []
+        latestSnapshot.topMemoryApps = []
         if !keepCPUSparkline {
             latestSnapshot.cpuHistory = []
         }
@@ -153,9 +155,11 @@ private final class TelemetryWorker: @unchecked Sendable {
         let shouldSampleProcs = isUIVisible || !settings.topProcessesOnlyWhenVisible
         if shouldSampleProcs {
             if forceAll || lastProcessTime == nil || now.timeIntervalSince(lastProcessTime!) >= procInterval {
-                let (topCPU, topMem) = processCollector.sample(limit: 8, now: now)
+                let (topCPU, topMem, apps) = processCollector.sample(limit: 8, now: now)
                 snap.topCPUProcesses = topCPU
                 snap.topMemoryProcesses = topMem
+                snap.topCPUApps = Array(apps.sorted { ($0.cpuPercent, $0.memoryBytes) > ($1.cpuPercent, $1.memoryBytes) }.prefix(8))
+                snap.topMemoryApps = Array(apps.sorted { $0.memoryBytes > $1.memoryBytes }.prefix(8))
                 lastProcessTime = now
             }
         }

@@ -218,7 +218,6 @@ struct WiFiControlPopoverView: View {
         .padding(14)
         .frame(width: 316)
         .background(PulseTheme.surfaceLowest)
-        .preferredColorScheme(.dark)
         .onAppear {
             isPowerOn = WiFiControlService.isPowerOn()
             currentSSID = WiFiControlService.currentSSID() ?? ""
@@ -290,7 +289,6 @@ struct LanguageControlPopoverView: View {
         .padding(12)
         .frame(width: 248)
         .background(PulseTheme.surfaceLowest)
-        .preferredColorScheme(.dark)
         .onAppear {
             sources = InputLanguageService.availableSources()
         }
@@ -407,13 +405,13 @@ struct BatteryControlPopoverView: View {
                             HStack(spacing: 4) {
                                 if isMacOSActive {
                                     Circle()
-                                        .fill(active ? (mode == .saver ? Color.black.opacity(0.8) : Color.white) : modeColor)
+                                        .fill(active ? (mode == .saver ? PulseTheme.surfaceLow : Color.white) : modeColor)
                                         .frame(width: 5, height: 5)
                                 }
                                 Text(mode.rawValue)
                                     .font(.system(size: 12, weight: .semibold))
                             }
-                            .foregroundStyle(active ? (mode == .saver ? Color.black : Color.white) : PulseTheme.textSecondary)
+                            .foregroundStyle(active ? (mode == .saver ? PulseTheme.surfaceLow : Color.white) : PulseTheme.textSecondary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                             .background(RoundedRectangle(cornerRadius: 7).fill(active ? modeColor : Color.clear))
@@ -527,7 +525,6 @@ struct BatteryControlPopoverView: View {
         .padding(14)
         .frame(width: 316)
         .background(PulseTheme.surfaceLowest)
-        .preferredColorScheme(.dark)
         .onAppear {
             refreshSystemStatusAsync()
         }
@@ -687,7 +684,6 @@ struct DateTimePopoverView: View {
         .padding(14)
         .frame(width: 292)
         .background(PulseTheme.surfaceLowest)
-        .preferredColorScheme(.dark)
         .onAppear {
             now = Date()
         }

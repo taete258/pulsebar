@@ -343,6 +343,15 @@ public struct AIUsageMetrics: Sendable, Equatable {
     public init() {}
 }
 
+/// Something the user should look at, most urgent first.
+public enum HealthAlert: String, CaseIterable, Sendable {
+    case memory = "Memory is almost full"
+    case heat = "Your Mac is running hot"
+    case battery = "Battery is low"
+    case disk = "Disk is almost full"
+    case aiQuota = "AI quota is low"
+}
+
 public struct SystemSnapshot: Sendable, Equatable {
     public var machineModel: String = "Mac"
     public var chipName: String = "Apple Silicon"
@@ -360,6 +369,9 @@ public struct SystemSnapshot: Sendable, Equatable {
 
     public var topCPUProcesses: [ProcessEntry] = []
     public var topMemoryProcesses: [ProcessEntry] = []
+    /// Like the process lists, with helper processes added to their app.
+    public var topCPUApps: [ProcessEntry] = []
+    public var topMemoryApps: [ProcessEntry] = []
 
     public var cpuHistory: [Float] = []
     public var gpuHistory: [Float] = []
@@ -368,4 +380,16 @@ public struct SystemSnapshot: Sendable, Equatable {
     public var netUpHistory: [Float] = []
 
     public init() {}
+
+    public var healthAlerts: [HealthAlert] {
+        HealthAlert.allCases.filter {
+            switch $0 {
+            case .memory: return memory.pressureLevel == .critical
+            case .heat: return ["High", "Critical"].contains(power.thermalStateLabel)
+            case .battery: return power.hasBattery && !power.isExternalPowerConnected && power.batteryPercent <= 15
+            case .disk: return disk.usedPercent >= 95
+            case .aiQuota: return aiUsage.isEnabled && aiUsage.isLowBudgetAlert
+            }
+        }
+    }
 }
