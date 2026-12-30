@@ -24,7 +24,7 @@
   - Independently clickable menu bar controls inside one tightly packed status item: **Wi-Fi** (toggle, nearby scan, Keychain Copy Password with 30s auto-clear), **Language** (instant Carbon input source switcher), **Battery** (proportional vector icon, charging/plugged status, **Auto / High / Saver** mode with **Touch ID**), and **Date & Time** (EventKit mini calendar + native macOS Notification Center trigger)
   - Customizable **Visual Themes** (`Icons (A)`, `Pills (C)`, `Classic`), fixed-width anti-jitter slots, adjustable **Font Size**, gap spacing, separator, and **Drag & Drop Item Order**
 - **Power & Optional Electricity Cost**: Live **Current Use (W)** and **Current Charge (+/-W)**, plus optional electricity cost tracking (`฿ THB` / `$ USD` / `€ EUR` per kWh) with hourly or daily refresh and sleep-gap protection
-- **Optional Local-First AI Stats**: Disabled by default; supports **Claude Code CLI** (`~/.claude/projects/**/*.jsonl`), **AGY CLI** (`agy usage --json` + local fallback), and **Ollama Local** (strictly loopback `127.0.0.1`)
+- **Optional Local-First AI Stats**: Disabled by default; supports **Claude Code CLI** (token counts from `~/.claude/projects/**/*.jsonl`, plan quota from `claude -p /usage`), **AGY CLI** (`agy usage --json` + local fallback), and **Ollama Local** (strictly loopback `127.0.0.1`)
 - **Low Resource Footprint**:
   - ~3.0 MB `.app` bundle (~1.6 MB binary) with `-Osize` and dead-code stripping
   - Zero-retention popover & window teardown (`contentViewController = nil` on close) and `AppIconCache` purge when idle

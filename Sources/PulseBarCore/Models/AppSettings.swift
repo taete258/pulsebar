@@ -184,8 +184,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var aiOllamaPort: Int = 11434
     public var aiRefreshInterval: Double = 30.0 // 0 = Manual Only
     public var aiDailyTokenBudget: Int = 500_000
-    public var aiClaude5hTokenLimit: Int = 200_000
-    public var aiClaudeWeeklyTokenLimit: Int = 2_000_000
     public var aiAGY5hConvLimit: Int = 20
     public var aiAGYWeeklyConvLimit: Int = 100
     public var aiAlertThresholdPercent: Int = 15
@@ -290,8 +288,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         }
         copy.aiOllamaPort = min(65_535, max(1_024, aiOllamaPort))
         copy.aiDailyTokenBudget = min(100_000_000, max(10_000, aiDailyTokenBudget))
-        copy.aiClaude5hTokenLimit = min(50_000_000, max(10_000, aiClaude5hTokenLimit))
-        copy.aiClaudeWeeklyTokenLimit = min(500_000_000, max(50_000, aiClaudeWeeklyTokenLimit))
         copy.aiAGY5hConvLimit = min(1_000, max(1, aiAGY5hConvLimit))
         copy.aiAGYWeeklyConvLimit = min(10_000, max(5, aiAGYWeeklyConvLimit))
         copy.aiAlertThresholdPercent = min(50, max(5, aiAlertThresholdPercent))

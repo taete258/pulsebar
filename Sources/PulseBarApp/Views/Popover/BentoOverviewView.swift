@@ -312,7 +312,7 @@ public struct BentoOverviewView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(PulseTheme.textPrimary)
                     StatusPill(
-                        ai.isEnabled ? "Local" : "Opt-in Off",
+                        ai.isEnabled ? "Read Only" : "Opt-in Off",
                         color: ai.isEnabled ? PulseTheme.accentPurple : PulseTheme.textMuted,
                         showDot: ai.isEnabled
                     )
@@ -341,6 +341,7 @@ public struct BentoOverviewView: View {
                                 statusText: ai.claude.isAvailable ? "\(ai.claude.sessionsToday) sess" : "Not Found",
                                 statusColor: ai.claude.isAvailable ? Color(red: 0.92, green: 0.56, blue: 0.40) : PulseTheme.textMuted,
                                 isActive: ai.claude.isAvailable,
+                                hasQuota: ai.claude.isLiveQuota,
                                 fiveHour: ai.claude.fiveHourWindow,
                                 weekly: ai.claude.weeklyWindow,
                                 barTint: Color(red: 0.90, green: 0.50, blue: 0.34)
@@ -394,6 +395,7 @@ public struct BentoOverviewView: View {
         statusText: String,
         statusColor: Color,
         isActive: Bool,
+        hasQuota: Bool = true,
         fiveHour: QuotaWindowStats,
         weekly: QuotaWindowStats,
         barTint: Color
@@ -408,9 +410,15 @@ public struct BentoOverviewView: View {
                 StatusPill(statusText, color: statusColor, showDot: isActive)
             }
 
-            HStack(alignment: .top, spacing: 10) {
-                QuotaLimitBarView(title: "5h Limit", window: fiveHour, tint: barTint, compact: true)
-                QuotaLimitBarView(title: "Week Limit", window: weekly, tint: barTint.opacity(0.85), compact: true)
+            if hasQuota {
+                HStack(alignment: .top, spacing: 10) {
+                    QuotaLimitBarView(title: "5h Limit", window: fiveHour, tint: barTint, compact: true)
+                    QuotaLimitBarView(title: "Week Limit", window: weekly, tint: barTint.opacity(0.85), compact: true)
+                }
+            } else {
+                Text("Plan quota unavailable")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(PulseTheme.textMuted)
             }
         }
         .padding(.horizontal, 8)

@@ -5,7 +5,7 @@ import PulseBarCore
 #if canImport(Testing)
 import Testing
 
-@Suite("PulseBar Quality, Vulnerability & Security Tests")
+@Suite("PulseBar Quality, Vulnerability & Security Tests", .serialized) // The leak audit measures the whole process, so nothing may run beside it
 struct PulseBarSecurityTests {
 
     @Test("SafeArithmetic blocks unsigned counter wraparound underflow and division-by-zero")
@@ -253,7 +253,7 @@ struct PulseBarSecurityTests {
         _ = cpuCol.sample(includePerCore: true)
         _ = memCol.sample()
         _ = gpuCol.sample()
-        _ = netCol.sample(includeExtendedDetails: false)
+        _ = netCol.sample(includeExtendedDetails: true) // First use opens a few long-lived ports
         _ = diskCol.sample(includeIOStats: true, capacityInterval: 60)
         _ = pwrCol.sample(smcInterval: 0.0)
 
@@ -396,10 +396,8 @@ struct PulseBarSecurityTests {
         #expect(result.agy.conversationCount == 1)
         #expect(result.agy.activeTodayCount == 1)
         #expect(result.agy.cliLogsToday == 1)
-        #expect(result.claude.fiveHourWindow.used == 1500)
-        #expect(result.claude.fiveHourWindow.resetAt != nil)
-        #expect(result.claude.weeklyWindow.used == 1500)
-        #expect(result.claude.weeklyWindow.resetAt != nil)
+        #expect(result.claude.totalTokens7d == 1500)
+        #expect(!result.claude.isLiveQuota) // Token counts must never pass as plan quota
         #expect(result.agy.fiveHourWindow.used == 1)
         #expect(result.agy.fiveHourWindow.resetAt != nil)
         #expect(result.agy.weeklyWindow.used == 1)
@@ -407,7 +405,7 @@ struct PulseBarSecurityTests {
         #expect(result.daily7d.count == 7)
     }
 
-    @Test("AIUsageCollector counts each Claude message once across lines, files, and truncated tails")
+    @Test("AIUsageCollector counts each Claude message once and reads whole logs incrementally")
     func aiClaudeUsageDeduplication() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("PulseBarAI-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -419,14 +417,14 @@ struct PulseBarSecurityTests {
             let idField = id.map { "\"id\":\"\($0)\"," } ?? ""
             return "{\"timestamp\":\"\(iso)\",\"message\":{\(idField)\"model\":\"claude-test\",\"usage\":{\"input_tokens\":\(input),\"output_tokens\":\(output),\"cache_read_input_tokens\":\(cache)}}}"
         }
+        let collector = AIUsageCollector(claudeProjectsURL: tmp, enableAGYCLIExec: false)
         func scan() -> ClaudeCodeStats {
             var settings = AppSettings()
             settings.aiTrackingEnabled = true
             settings.aiClaudeCodeEnabled = true
             settings.aiAGYCLIEnabled = false
             settings.aiOllamaEnabled = false
-            return AIUsageCollector(claudeProjectsURL: tmp, enableAGYCLIExec: false)
-                .sample(settings: settings, now: now, forceRefresh: true).claude
+            return collector.sample(settings: settings, now: now, forceRefresh: true).claude
         }
 
         // msg_a: partial line, final line, then a smaller repeat. Lines without an id are each counted.
@@ -450,19 +448,87 @@ struct PulseBarSecurityTests {
         #expect(stats.outputTokensToday == 80)
         #expect(stats.cacheReadTokensToday == 15)
         #expect(stats.totalTokens7d == 394)
-        #expect(stats.fiveHourWindow.used == 394)
-        #expect(stats.weeklyWindow.used == 394)
         #expect(stats.sessionsToday == 2)
 
-        // The 4 MB tail starts inside a 3-byte Thai character; the lines after it must still count.
-        let tailLine = "\n" + line(id: "msg_c", input: 1000, output: 0, cache: 0)
-        let cap = 4 * 1024 * 1024
-        let thaiCount = cap / 3 + 1
-        let padding = String(repeating: "x", count: (cap - tailLine.utf8.count) % 3 == 0 ? 1 : 0)
-        let big = Data((String(repeating: "ก", count: thaiCount) + padding + tailLine).utf8)
-        #expect(String(data: big.suffix(cap), encoding: .utf8) == nil)
-        try big.write(to: tmp.appendingPathComponent("c.jsonl"))
-        #expect(scan().inputTokensToday == 1314)
+        // Subagent logs add tokens but are not sessions
+        let subagents = tmp.appendingPathComponent("a/subagents", isDirectory: true)
+        try FileManager.default.createDirectory(at: subagents, withIntermediateDirectories: true)
+        try Data(line(id: "msg_s", input: 1, output: 0, cache: 0).utf8).write(to: subagents.appendingPathComponent("agent.jsonl"))
+        #expect(scan().inputTokensToday == 315)
+        #expect(scan().sessionsToday == 2)
+
+        // Usage before and after more than 4 MB of Thai text (which spans many read chunks) must both count
+        let bigURL = tmp.appendingPathComponent("c.jsonl")
+        let filler = "x" + String(repeating: "ก", count: 2_000_000)
+        try Data([line(id: "msg_c", input: 1000, output: 0, cache: 0), filler, line(id: "msg_d", input: 2000, output: 0, cache: 0), ""]
+            .joined(separator: "\n").utf8).write(to: bigURL)
+        #expect(scan().inputTokensToday == 3315)
+
+        // Appended lines are picked up, including one that is written in two parts
+        let added = line(id: "msg_e", input: 5000, output: 0, cache: 0)
+        let handle = try FileHandle(forWritingTo: bigURL)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(added.utf8.prefix(60)))
+        #expect(scan().inputTokensToday == 3315)
+        try handle.write(contentsOf: Data(added.utf8.dropFirst(60)) + Data("\n".utf8))
+        #expect(scan().inputTokensToday == 8315)
+        #expect(scan().inputTokensToday == 8315)
+
+        // A shortened log is read again from the start; a deleted one stops counting
+        try handle.truncate(atOffset: 0)
+        #expect(scan().inputTokensToday == 315)
+        try FileManager.default.removeItem(at: tmp.appendingPathComponent("b.jsonl"))
+        #expect(scan().inputTokensToday == 115)
+    }
+
+    @Test("AIUsageCollector reads the Claude plan quota from the CLI and refreshes it every 15 minutes")
+    func claudePlanQuota() throws {
+        func output(_ session: String, _ week: String = "Current week (all models): 1.5% used · day 1 of 7 · resets Jan 6, 2027 at 1pm (Asia/Bangkok)") throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["is_error": false, "result": "Subscription\n\n\(session)\n\(week)\nCurrent week (Fable): 90% used"])
+        }
+        let iso = ISO8601DateFormatter()
+        let now = iso.date(from: "2026-12-30T15:00:00+07:00")!
+        let session = "Current session: 4% used · 30m of 5h · resets Dec 30 at 7:30pm (Asia/Bangkok)"
+
+        let parsed = try #require(AIUsageCollector.parseClaudeUsage(try output(session), now: now))
+        #expect(parsed.fiveHour.remainingPercent == 96)
+        #expect(parsed.fiveHour.resetAt == iso.date(from: "2026-12-30T19:30:00+07:00"))
+        #expect(parsed.weekly.remainingPercent == 98.5)
+        #expect(parsed.weekly.resetAt == iso.date(from: "2027-01-06T13:00:00+07:00"))
+        let sameDay = try #require(AIUsageCollector.parseClaudeUsage(try output("Current session: 0% used · resets 12am (Asia/Bangkok)"), now: now))
+        #expect(sameDay.fiveHour.resetAt == iso.date(from: "2026-12-31T00:00:00+07:00"))
+        // Unknown formats give no quota instead of a guess
+        #expect(AIUsageCollector.parseClaudeUsage(try output("Session: 4 percent"), now: now) == nil)
+        #expect(AIUsageCollector.parseClaudeUsage(Data("not json".utf8), now: now) == nil)
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("PulseBarAI-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        var calls = 0
+        var reply: Data? = try output(session)
+        let collector = AIUsageCollector(claudeProjectsURL: tmp, enableAGYCLIExec: false, claudeUsageOutput: { calls += 1; return reply })
+        var settings = AppSettings()
+        settings.aiTrackingEnabled = true
+        settings.aiAGYCLIEnabled = false
+
+        #expect(collector.sample(settings: settings, now: now, forceRefresh: true).remainingBudgetPercent == nil)
+        #expect(calls == 0) // Reading logs never runs the CLI
+        #expect(collector.refreshClaudeQuota(settings: settings, now: now)?.remainingBudgetPercent == 96)
+        #expect(collector.sample(settings: settings, now: now, forceRefresh: true).claude.isLiveQuota)
+        #expect(collector.refreshClaudeQuota(settings: settings, now: now.addingTimeInterval(14 * 60)) == nil)
+        #expect(calls == 1)
+
+        // A failed check keeps the last quota for up to an hour and is retried after 2 minutes
+        reply = nil
+        #expect(collector.refreshClaudeQuota(settings: settings, now: now.addingTimeInterval(15 * 60))?.claude.isLiveQuota == true)
+        #expect(collector.refreshClaudeQuota(settings: settings, now: now.addingTimeInterval(16 * 60)) == nil)
+        #expect(collector.refreshClaudeQuota(settings: settings, now: now.addingTimeInterval(61 * 60))?.claude.isLiveQuota == false)
+        #expect(calls == 3)
+
+        settings.aiClaudeCodeEnabled = false
+        #expect(collector.refreshClaudeQuota(settings: settings, now: now.addingTimeInterval(9999), force: true) == nil)
+        #expect(calls == 3)
     }
 
     @Test("AIUsageCollector parses real `agy usage --json` quota groups accurately")

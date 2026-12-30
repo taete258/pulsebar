@@ -576,7 +576,7 @@ public struct DetailContainerView: View {
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(PulseTheme.textPrimary)
                                 StatusPill(
-                                    ai.isEnabled ? "Local Only" : "Opt-in Off",
+                                    ai.isEnabled ? "Read Only" : "Opt-in Off",
                                     color: ai.isEnabled ? PulseTheme.accentPurple : PulseTheme.textMuted,
                                     showDot: ai.isEnabled
                                 )
@@ -654,18 +654,24 @@ public struct DetailContainerView: View {
                             )
                         }
 
-                        QuotaLimitBarView(
-                            title: "5-Hour Limit (Local Tokens)",
-                            window: ai.claude.fiveHourWindow,
-                            tint: Color(red: 0.90, green: 0.50, blue: 0.34)
-                        )
-                        QuotaLimitBarView(
-                            title: "Weekly Limit (7d Tokens)",
-                            window: ai.claude.weeklyWindow,
-                            tint: Color(red: 0.85, green: 0.42, blue: 0.28)
-                        )
+                        if let checked = ai.claude.quotaUpdatedAt {
+                            QuotaLimitBarView(
+                                title: "5-Hour Limit Remaining",
+                                window: ai.claude.fiveHourWindow,
+                                tint: Color(red: 0.90, green: 0.50, blue: 0.34)
+                            )
+                            QuotaLimitBarView(
+                                title: "Weekly Limit Remaining (All Models)",
+                                window: ai.claude.weeklyWindow,
+                                tint: Color(red: 0.85, green: 0.42, blue: 0.28)
+                            )
+                            kvRow("Plan Quota Checked", checked.formatted(date: .omitted, time: .shortened))
+                        } else {
+                            kvRow("Plan Quota", "Unavailable")
+                        }
 
                         Divider().overlay(PulseTheme.border)
+                        kvRow("Last 7 Days (In + Out)", formatTokenCount(ai.claude.totalTokens7d))
                         kvRow("Today (In / Out / Cache)", "\(formatTokenCount(ai.claude.inputTokensToday)) / \(formatTokenCount(ai.claude.outputTokensToday)) / \(formatTokenCount(ai.claude.cacheReadTokensToday))")
                     }
                 }

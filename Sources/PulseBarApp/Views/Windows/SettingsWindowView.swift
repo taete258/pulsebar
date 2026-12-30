@@ -622,7 +622,7 @@ public struct SettingsWindowView: View {
                         Text("Local AI Providers (Optional)")
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(PulseTheme.textPrimary)
-                        Text("Off by default · Strictly read-only local files & loopback 127.0.0.1")
+                        Text("Off by default · Read-only local files, loopback 127.0.0.1, and your own CLIs")
                             .font(.system(size: 11.5))
                             .foregroundStyle(PulseTheme.textSecondary)
                     }
@@ -636,7 +636,7 @@ public struct SettingsWindowView: View {
                 Divider().overlay(PulseTheme.border)
 
                 Group {
-                    Toggle("Claude Code CLI (~/.claude/projects/*.jsonl)", isOn: $coordinator.settings.aiClaudeCodeEnabled)
+                    Toggle("Claude Code CLI (local logs + plan quota every 15 min)", isOn: $coordinator.settings.aiClaudeCodeEnabled)
                         .font(.system(size: 12.5))
                         .foregroundStyle(PulseTheme.textPrimary)
                         .toggleStyle(.switch)
@@ -689,7 +689,7 @@ public struct SettingsWindowView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         Spacer()
-                        Text("0 external hosts · 0 credential reads")
+                        Text("CLIs contact their own services · 0 credential reads")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(PulseTheme.accentGreen)
                     }

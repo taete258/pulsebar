@@ -83,8 +83,8 @@ public struct CompactListOverviewView: View {
             compactStrip(
                 title: "AI",
                 subtitle: aiCompactSubtitle(snapshot: s, settings: coordinator.settings),
-                value: s.aiUsage.isEnabled ? "\(Int(s.aiUsage.remainingBudgetPercent.rounded()))%" : "Off",
-                percent: s.aiUsage.isEnabled ? s.aiUsage.remainingBudgetPercent : 0,
+                value: s.aiUsage.isEnabled ? (s.aiUsage.remainingBudgetPercent.map { "\(Int($0.rounded()))%" } ?? "—") : "Off",
+                percent: s.aiUsage.isEnabled ? (s.aiUsage.remainingBudgetPercent ?? 0) : 0,
                 color: PulseTheme.accentPurple,
                 action: { onSelectModule(.ai) }
             )

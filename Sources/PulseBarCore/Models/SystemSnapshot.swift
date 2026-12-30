@@ -261,8 +261,11 @@ public struct ClaudeCodeStats: Sendable, Equatable {
     public var outputTokensToday: Int = 0
     public var cacheReadTokensToday: Int = 0
     public var totalTokens7d: Int = 0
-    public var fiveHourWindow = QuotaWindowStats(limit: 200_000, unitLabel: "tok")
-    public var weeklyWindow = QuotaWindowStats(limit: 2_000_000, unitLabel: "tok")
+    public var fiveHourWindow = QuotaWindowStats()
+    public var weeklyWindow = QuotaWindowStats()
+    /// When the CLI last reported the plan quota; nil means the two windows hold no real data.
+    public var quotaUpdatedAt: Date? = nil
+    public var isLiveQuota: Bool { quotaUpdatedAt != nil }
     public var lastModel: String = "—"
     public var lastActivity: Date? = nil
 
@@ -322,7 +325,8 @@ public struct AIUsageMetrics: Sendable, Equatable {
     public var agy = AGYCLIStats()
     public var ollama = OllamaLocalStats()
     public var daily7d: [DailyTokenBucket] = []
-    public var remainingBudgetPercent: Double = 100
+    /// Lowest remaining quota across providers; nil when none reports one.
+    public var remainingBudgetPercent: Double? = nil
     public var isLowBudgetAlert: Bool = false
     public var lastUpdated: Date? = nil
 

@@ -13,6 +13,7 @@
    - Core system telemetry collectors do **not** spawn shell subprocesses.
    - Explicit, narrow invocations are limited to:
      - Optional `agy usage --json` (local CLI binary) for live AGY quota stats when enabled.
+     - Optional `claude -p /usage` (local CLI binary, argument array, no user settings, hooks, MCP servers, or saved session) for the Claude plan quota when enabled: at most every 15 minutes while a PulseBar window is open, or on **Refresh Now**. The CLI signs in with its own credentials and contacts Anthropic; PulseBar never reads those credentials.
      - Read-only `/usr/bin/pmset -g` and `/usr/bin/sudo -n -l` checks (argument array, zero shell) inside the Battery popover.
      - User-initiated macOS power mode changes via `/usr/bin/sudo -n /usr/bin/pmset -a <powermode|lowpowermode> <0|1|2>`, gated by **Touch ID (`LAContext`)** and a one-time, admin-approved sudoers file at `/etc/sudoers.d/pulsebar-pmset` (`root:wheel`, `0440`, validated via `visudo -cf` before atomic `mv`, strictly validated username, zero wildcards).
      - Optional `ControlCenter` menu bar Clock trigger (requires user-granted Accessibility permission) to open native macOS Notification Center.
