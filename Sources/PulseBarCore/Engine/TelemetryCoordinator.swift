@@ -39,20 +39,33 @@ private final class TelemetryWorker: @unchecked Sendable {
         energyTracker.reset()
     }
 
-    func clearForegroundOnlyCaches() {
+    func clearForegroundOnlyCaches(keepCPUSparkline: Bool) -> SystemSnapshot {
         processCollector.clearState()
         lastProcessTime = nil
+        latestSnapshot.topCPUProcesses = []
+        latestSnapshot.topMemoryProcesses = []
+        if !keepCPUSparkline {
+            latestSnapshot.cpuHistory = []
+        }
+        latestSnapshot.gpuHistory = []
+        latestSnapshot.memoryHistory = []
+        latestSnapshot.netDownHistory = []
+        latestSnapshot.netUpHistory = []
+        return latestSnapshot
     }
 
     func refreshAIOnly(settings: AppSettings) -> SystemSnapshot {
-        var snap = latestSnapshot
-        snap.aiUsage = aiCollector.sample(settings: settings, now: Date(), forceRefresh: true)
-        latestSnapshot = snap
-        return snap
+        autoreleasepool {
+            var snap = latestSnapshot
+            snap.aiUsage = aiCollector.sample(settings: settings, now: Date(), forceRefresh: true)
+            latestSnapshot = snap
+            return snap
+        }
     }
 
     func tick(settings: AppSettings, isUIVisible: Bool, forceAll: Bool) -> SystemSnapshot {
-        let now = Date()
+        autoreleasepool {
+            let now = Date()
         var snap = latestSnapshot
         snap.uptimeSeconds = ProcessInfo.processInfo.systemUptime
 
@@ -169,8 +182,9 @@ private final class TelemetryWorker: @unchecked Sendable {
             }
         }
 
-        latestSnapshot = snap
-        return snap
+            latestSnapshot = snap
+            return snap
+        }
     }
 
     private func shouldApplyBatterySaver(settings: AppSettings, power: PowerMetrics) -> Bool {
@@ -332,9 +346,16 @@ public final class TelemetryCoordinator: ObservableObject {
 
     private func handleVisibilityTransition() {
         if !isAnySurfaceVisible {
+            let keepSparkline = settings.menuBarShowSparkline || settings.menuBarStyle == .miniSparkline
             let w = worker
-            queue.async {
-                w.clearForegroundOnlyCaches()
+            queue.async { [weak self] in
+                let trimmed = autoreleasepool {
+                    w.clearForegroundOnlyCaches(keepCPUSparkline: keepSparkline)
+                }
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isAnySurfaceVisible else { return }
+                    self.snapshot = trimmed
+                }
             }
         } else {
             triggerImmediateRefresh()

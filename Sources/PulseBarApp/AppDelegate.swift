@@ -21,8 +21,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
     private var cancellables = Set<AnyCancellable>()
     private var currentInputLanguage: String = MenuBarRenderer.currentInputSourceLanguage()
     private var macOSPowerMode: BatteryPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled ? .saver : .auto
+    private var lastRenderSignature: String = ""
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
+        // Single-instance guard: prevent duplicate copies (e.g. /Applications + dist/) from doubling RAM.
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let currentPID = ProcessInfo.processInfo.processIdentifier
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != currentPID }
+            if !others.isEmpty {
+                NSApp.terminate(nil)
+                return
+            }
+        }
+
         NSApp.setActivationPolicy(.accessory)
         setupMainMenuShortcuts()
         setupStatusItem()
@@ -83,14 +95,29 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         }
 
         if settings.menuBarVisualTheme != .classic {
-            if let rendered = MenuBarRenderer.renderInteractive(
+            let signature = Self.menuBarSignature(
                 snapshot: snapshot,
                 settings: settings,
                 inputLanguage: currentInputLanguage,
                 now: now,
-                includeSplitControls: true,
                 activePowerMode: macOSPowerMode
-            ) {
+            )
+            if signature == lastRenderSignature, button.image != nil {
+                return
+            }
+            lastRenderSignature = signature
+
+            let rendered: MenuBarRenderer.RenderedBar? = autoreleasepool {
+                MenuBarRenderer.renderInteractive(
+                    snapshot: snapshot,
+                    settings: settings,
+                    inputLanguage: currentInputLanguage,
+                    now: now,
+                    includeSplitControls: true,
+                    activePowerMode: macOSPowerMode
+                )
+            }
+            if let rendered {
                 button.image = rendered.image
                 lastHitRects = rendered.hitRects
             } else {
@@ -101,6 +128,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             button.imagePosition = .imageOnly
             return
         }
+
+        lastRenderSignature = ""
 
         lastHitRects = []
         let includeSplitInMain = true
@@ -609,9 +638,45 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         coordinator.setAuxiliaryWindowOpen(customizerWindow != nil || settingsWindow != nil || onboardingWindow != nil)
     }
 
+    private static func menuBarSignature(
+        snapshot: SystemSnapshot,
+        settings: AppSettings,
+        inputLanguage: String,
+        now: Date,
+        activePowerMode: BatteryPowerMode
+    ) -> String {
+        var parts: [String] = [
+            settings.menuBarVisualTheme.rawValue,
+            settings.menuBarDensity.rawValue,
+            String(format: "%.1f", settings.menuBarFontSize),
+            String(format: "%.1f", settings.menuBarItemSpacing),
+            settings.menuBarSeparator.rawValue,
+            settings.menuBarFixedSlotWidth ? "F" : "V",
+            settings.menuBarShowIcon ? "I" : "-",
+            settings.menuBarShowSparkline ? "S:\(snapshot.cpuHistory.count):\(Int((snapshot.cpuHistory.last ?? 0).rounded()))" : "-",
+            settings.orderedMenuBarItems.map(\.rawValue).joined(separator: ",")
+        ]
+        if settings.menuBarShowCPU { parts.append("c:\(Int(snapshot.cpu.totalPercent.rounded()))") }
+        if settings.menuBarShowGPU { parts.append("g:\(Int(snapshot.gpu.utilizationPercent.rounded()))") }
+        if settings.menuBarShowTemp { parts.append("t:\(settings.temperatureUnit.format(snapshot.cpu.temperatureC))") }
+        if settings.menuBarShowRAM { parts.append("r:\(Int(snapshot.memory.usedPercent.rounded()))") }
+        if settings.menuBarShowNet {
+            parts.append("n:\(compactSpeed(snapshot.network.downloadBytesPerSec))/\(compactSpeed(snapshot.network.uploadBytesPerSec))")
+        }
+        if settings.menuBarShowWiFi { parts.append("w:\(snapshot.network.rssiDBm):\(snapshot.network.localIPv4 != "—" ? 1 : 0)") }
+        if settings.menuBarShowPower { parts.append("p:\(Int(snapshot.power.currentUseWatts.rounded()))") }
+        if settings.menuBarShowBattery {
+            parts.append("b:\(snapshot.power.hasBattery ? 1 : 0):\(snapshot.power.batteryPercent):\(snapshot.power.isCharging ? 1 : 0):\(snapshot.power.isExternalPowerConnected ? 1 : 0):\(activePowerMode.rawValue)")
+        }
+        if settings.menuBarShowLanguage { parts.append("l:\(inputLanguage)") }
+        if settings.menuBarShowDateTime { parts.append("d:\(MenuBarRenderer.formatDateTime(now))") }
+        return parts.joined(separator: "|")
+    }
+
     private func purgeIconsIfIdle() {
         if !coordinator.isAnySurfaceVisible {
             AppIconCache.shared.purgeAll()
+            MenuBarRenderer.purgeSymbolCache()
         }
     }
 

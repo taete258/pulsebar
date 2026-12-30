@@ -195,66 +195,68 @@ public final class AIUsageCollector: @unchecked Sendable {
         var oldestWeek: Date?
 
         for entry in limited {
-            if entry.mtime > (stats.lastActivity ?? .distantPast) {
-                stats.lastActivity = entry.mtime
-            }
-            guard let data = readBoundedTail(of: entry.url, fileSize: entry.size, maxBytes: Self.maxClaudeFileReadBytes),
-                  let text = String(data: data, encoding: .utf8) else {
-                continue
-            }
-
-            let isTruncated = entry.size > Self.maxClaudeFileReadBytes
-            let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
-            let startIndex = (isTruncated && lines.count > 1) ? 1 : 0
-
-            for lineSlice in lines[startIndex...] {
-                guard lineSlice.contains("\"usage\"") else { continue }
-                guard let lineData = String(lineSlice).data(using: .utf8),
-                      let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
-                    continue
+            autoreleasepool {
+                if entry.mtime > (stats.lastActivity ?? .distantPast) {
+                    stats.lastActivity = entry.mtime
+                }
+                guard let data = readBoundedTail(of: entry.url, fileSize: entry.size, maxBytes: Self.maxClaudeFileReadBytes),
+                      let text = String(data: data, encoding: .utf8) else {
+                    return
                 }
 
-                let timestampStr = obj["timestamp"] as? String
-                let sampleDate = parseISO(timestampStr) ?? entry.mtime
-                let sampleDayKey = dayKeyFormatter.string(from: sampleDate)
+                let isTruncated = entry.size > Self.maxClaudeFileReadBytes
+                let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+                let startIndex = (isTruncated && lines.count > 1) ? 1 : 0
 
-                let message = obj["message"] as? [String: Any]
-                let usage = (message?["usage"] as? [String: Any]) ?? (obj["usage"] as? [String: Any])
-                guard let usage else { continue }
-
-                let inputTok = max(0, (usage["input_tokens"] as? Int) ?? 0)
-                let outputTok = max(0, (usage["output_tokens"] as? Int) ?? 0)
-                let cacheTok = max(0, (usage["cache_read_input_tokens"] as? Int) ?? 0)
-                let totalTok = inputTok + outputTok
-
-                if claudeByDay[sampleDayKey] != nil {
-                    claudeByDay[sampleDayKey, default: 0] += totalTok
-                    stats.totalTokens7d += totalTok
-                }
-
-                if sampleDate >= fiveHourCutoff {
-                    tokens5h += totalTok
-                    if sampleDate < (oldest5h ?? .distantFuture) {
-                        oldest5h = sampleDate
+                for lineSlice in lines[startIndex...] {
+                    guard lineSlice.contains("\"usage\"") else { continue }
+                    guard let lineData = String(lineSlice).data(using: .utf8),
+                          let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
+                        continue
                     }
-                }
-                if sampleDate >= weeklyCutoff {
-                    tokensWeek += totalTok
-                    if sampleDate < (oldestWeek ?? .distantFuture) {
-                        oldestWeek = sampleDate
+
+                    let timestampStr = obj["timestamp"] as? String
+                    let sampleDate = parseISO(timestampStr) ?? entry.mtime
+                    let sampleDayKey = dayKeyFormatter.string(from: sampleDate)
+
+                    let message = obj["message"] as? [String: Any]
+                    let usage = (message?["usage"] as? [String: Any]) ?? (obj["usage"] as? [String: Any])
+                    guard let usage else { continue }
+
+                    let inputTok = max(0, (usage["input_tokens"] as? Int) ?? 0)
+                    let outputTok = max(0, (usage["output_tokens"] as? Int) ?? 0)
+                    let cacheTok = max(0, (usage["cache_read_input_tokens"] as? Int) ?? 0)
+                    let totalTok = inputTok + outputTok
+
+                    if claudeByDay[sampleDayKey] != nil {
+                        claudeByDay[sampleDayKey, default: 0] += totalTok
+                        stats.totalTokens7d += totalTok
                     }
-                }
 
-                if sampleDayKey == todayKey {
-                    stats.inputTokensToday += inputTok
-                    stats.outputTokensToday += outputTok
-                    stats.cacheReadTokensToday += cacheTok
-                    sessionsTodaySet.insert(entry.url.lastPathComponent)
-                }
+                    if sampleDate >= fiveHourCutoff {
+                        tokens5h += totalTok
+                        if sampleDate < (oldest5h ?? .distantFuture) {
+                            oldest5h = sampleDate
+                        }
+                    }
+                    if sampleDate >= weeklyCutoff {
+                        tokensWeek += totalTok
+                        if sampleDate < (oldestWeek ?? .distantFuture) {
+                            oldestWeek = sampleDate
+                        }
+                    }
 
-                if let modelRaw = message?["model"] as? String, !modelRaw.isEmpty,
-                   sampleDate >= (stats.lastActivity ?? .distantPast) || stats.lastModel == "—" {
-                    stats.lastModel = StringSanitizer.sanitize(modelRaw, maxLength: 32, fallback: "—")
+                    if sampleDayKey == todayKey {
+                        stats.inputTokensToday += inputTok
+                        stats.outputTokensToday += outputTok
+                        stats.cacheReadTokensToday += cacheTok
+                        sessionsTodaySet.insert(entry.url.lastPathComponent)
+                    }
+
+                    if let modelRaw = message?["model"] as? String, !modelRaw.isEmpty,
+                       sampleDate >= (stats.lastActivity ?? .distantPast) || stats.lastModel == "—" {
+                        stats.lastModel = StringSanitizer.sanitize(modelRaw, maxLength: 32, fallback: "—")
+                    }
                 }
             }
         }
