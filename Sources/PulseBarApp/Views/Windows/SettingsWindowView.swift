@@ -94,7 +94,7 @@ public struct SettingsWindowView: View {
                     Text("PulseBar Settings")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(PulseTheme.textPrimary)
-                    Text("v1.0 · Zero-Dep")
+                    Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev") · Zero-Dep")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(PulseTheme.textSecondary)
                 }
