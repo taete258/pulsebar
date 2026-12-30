@@ -19,9 +19,9 @@ public enum WidgetKind: String, Codable, CaseIterable, Sendable, Identifiable {
         case .memory: return "Memory"
         case .network: return "Network"
         case .disk: return "Disk"
-        case .power: return "Power & Thermals"
-        case .ai: return "AI Local Stats"
-        case .processes: return "Top Processes"
+        case .power: return "Battery and power"
+        case .ai: return "AI usage"
+        case .processes: return "Busiest apps"
         }
     }
 

@@ -71,16 +71,16 @@ public enum MenuBarItemKind: String, Codable, CaseIterable, Identifiable, Sendab
 
     public var label: String {
         switch self {
-        case .cpu: return "CPU %"
-        case .gpu: return "GPU %"
-        case .temp: return "Temp"
-        case .ram: return "RAM %"
-        case .net: return "Net ↓↑"
+        case .cpu: return "CPU"
+        case .gpu: return "GPU"
+        case .temp: return "Temperature"
+        case .ram: return "Memory"
+        case .net: return "Network speed"
         case .wifi: return "Wi-Fi"
-        case .power: return "Power W"
+        case .power: return "Power"
         case .battery: return "Battery"
         case .language: return "Language"
-        case .dateTime: return "Date & Time"
+        case .dateTime: return "Date and time"
         }
     }
 
@@ -98,6 +98,11 @@ public enum MenuBarItemKind: String, Codable, CaseIterable, Identifiable, Sendab
         }
         return result
     }
+}
+
+public enum AppearancePreference: String, Codable, Sendable {
+    case light
+    case dark
 }
 
 public enum PopoverViewMode: String, Codable, CaseIterable, Sendable {
@@ -219,6 +224,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var menuBarItemSpacing: Double = 5.0
     public var menuBarSeparator: MenuBarSeparator = .space
     public var popoverViewMode: PopoverViewMode = .bentoGrid
+    /// Nil follows the system, and lets settings.json files saved before this option load.
+    public var appearance: AppearancePreference? = nil
     public var temperatureUnit: TemperatureUnitPreference = .celsius
     public var throughputUnit: ThroughputUnitPreference = .megabytesPerSec
     public var widgets: [WidgetLayoutItem] = .defaultLayout

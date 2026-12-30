@@ -306,6 +306,16 @@ struct PulseBarSecurityTests {
         #expect([HistoryPoint]().segments().isEmpty)
     }
 
+    @Test("Settings saved before the appearance option still load and follow the system")
+    func loadsSettingsWithoutAppearance() throws {
+        var settings = AppSettings()
+        #expect(!String(decoding: try JSONEncoder().encode(settings), as: UTF8.self).contains("appearance"))
+        settings.appearance = .dark
+        #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)).appearance == .dark)
+        settings.appearance = nil
+        #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)).appearance == nil)
+    }
+
     @Test("Half-width sections pair up; full-width and hidden ones never share a row")
     func packsPopoverRows() {
         let items = [

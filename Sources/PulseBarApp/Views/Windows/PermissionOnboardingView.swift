@@ -89,7 +89,6 @@ public struct PermissionOnboardingView: View {
         .padding(22)
         .frame(width: 500)
         .background(PulseTheme.surfaceLowest)
-        .preferredColorScheme(.dark)
         .onAppear {
             permissions.refreshStatuses()
         }
@@ -121,7 +120,7 @@ public struct PermissionOnboardingView: View {
                 Text(subtitle)
                     .font(.system(size: 11.5))
                     .foregroundStyle(PulseTheme.textSecondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer(minLength: 8)
