@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="${0:A:h}"
 PROJECT_ROOT="${SCRIPT_DIR:h}"
 APP_NAME="PulseBar"
-VERSION="1.1.0"
+VERSION="1.1.1"
 APP_BUNDLE="${PROJECT_ROOT}/dist/${APP_NAME}.app"
 DMG_PATH="${PROJECT_ROOT}/dist/${APP_NAME}-${VERSION}-arm64.dmg"
 
