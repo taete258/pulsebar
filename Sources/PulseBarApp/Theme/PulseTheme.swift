@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import PulseBarCore
 
@@ -26,26 +27,44 @@ public struct LocalState<Value>: DynamicProperty {
     }
 }
 
-/// Exact dark-mode macOS Sequoia color & geometry tokens translated from Stitch `DESIGN.md`.
+/// Colors and formatting shared by every view. Colors follow the light or dark appearance of the view they are drawn in.
 public enum PulseTheme {
-    public static let background = Color(red: 0x10 / 255.0, green: 0x13 / 255.0, blue: 0x1B / 255.0)
-    public static let surfaceLowest = Color(red: 0x0B / 255.0, green: 0x0E / 255.0, blue: 0x15 / 255.0)
-    public static let surfaceLow = Color(red: 0x18 / 255.0, green: 0x1C / 255.0, blue: 0x23 / 255.0)
-    public static let surface = Color(red: 0x1C / 255.0, green: 0x20 / 255.0, blue: 0x27 / 255.0)
-    public static let surfaceHigh = Color(red: 0x26 / 255.0, green: 0x2A / 255.0, blue: 0x32 / 255.0)
-    public static let surfaceHighest = Color(red: 0x31 / 255.0, green: 0x35 / 255.0, blue: 0x3D / 255.0)
+    private static func color(light: UInt32, dark: UInt32) -> Color {
+        func rgb(_ hex: UInt32) -> NSColor {
+            NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        }
+        let (light, dark) = (rgb(light), rgb(dark))
+        return Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light })
+    }
 
-    public static let border = Color(red: 0x41 / 255.0, green: 0x47 / 255.0, blue: 0x54 / 255.0).opacity(0.55)
-    public static let textPrimary = Color(red: 0xE0 / 255.0, green: 0xE2 / 255.0, blue: 0xED / 255.0)
-    public static let textSecondary = Color(red: 0xC0 / 255.0, green: 0xC6 / 255.0, blue: 0xD6 / 255.0)
-    public static let textMuted = Color(red: 0x8B / 255.0, green: 0x91 / 255.0, blue: 0xA0 / 255.0)
+    public static let surfaceLowest = color(light: 0xE2E5EA, dark: 0x101215)
+    public static let surfaceLow = color(light: 0xECEEF1, dark: 0x15171B)
+    public static let surface = color(light: 0xFFFFFF, dark: 0x212429)
+    public static let surfaceHigh = color(light: 0xF1F3F5, dark: 0x2B2F36)
+    public static let surfaceHighest = color(light: 0xE3E6EA, dark: 0x363A41)
 
-    public static let accentBlue = Color(red: 0x0D / 255.0, green: 0x86 / 255.0, blue: 0xFF / 255.0)
-    public static let accentCyan = Color(red: 0x64 / 255.0, green: 0xD2 / 255.0, blue: 0xFF / 255.0)
-    public static let accentGreen = Color(red: 0x30 / 255.0, green: 0xD1 / 255.0, blue: 0x58 / 255.0)
-    public static let accentAmber = Color(red: 0xFF / 255.0, green: 0x9F / 255.0, blue: 0x0A / 255.0)
-    public static let accentPurple = Color(red: 0xBF / 255.0, green: 0x5A / 255.0, blue: 0xF2 / 255.0)
-    public static let accentRed = Color(red: 0xFF / 255.0, green: 0x45 / 255.0, blue: 0x3A / 255.0)
+    public static let border = color(light: 0xD3D7DD, dark: 0x33373D)
+    public static let textPrimary = color(light: 0x16181C, dark: 0xF1F2F4)
+    public static let textSecondary = color(light: 0x434952, dark: 0xC4C9D2)
+    public static let textMuted = color(light: 0x5B616B, dark: 0xA9AFB9)
+
+    public static let accentBlue = color(light: 0x1F6FE0, dark: 0x4F9BFF)
+    public static let accentCyan = color(light: 0x0A7FA8, dark: 0x5CCDF5)
+    public static let accentGreen = color(light: 0x1A8549, dark: 0x3FD08A)
+    public static let accentAmber = color(light: 0x9A5B00, dark: 0xFFB057)
+    public static let accentPurple = color(light: 0x8A45D6, dark: 0xB98AFF)
+    public static let accentPink = color(light: 0xC9559F, dark: 0xF08FCB)
+    public static let accentIndigo = color(light: 0x4B50C8, dark: 0x7A80F0)
+    public static let accentClay = color(light: 0xC8603A, dark: 0xE8875F)
+    public static let accentRed = color(light: 0xC42B22, dark: 0xFF7A70)
+
+    public static func coreLevelColor(_ name: String) -> Color {
+        switch name {
+        case "Super": return accentPurple
+        case "Efficiency": return accentCyan
+        default: return accentBlue
+        }
+    }
 
     public static func formatGB(_ bytes: UInt64, decimals: Int = 1) -> String {
         let gb = Double(bytes) / 1_073_741_824.0
@@ -59,6 +78,10 @@ public enum PulseTheme {
         }
         let mb = Double(bytes) / 1_048_576.0
         return String(format: "%.0fM", mb)
+    }
+
+    public static func formatMemory(_ bytes: UInt64) -> String {
+        bytes >= 1_073_741_824 ? formatGB(bytes) : "\(bytes / 1_048_576) MB"
     }
 
     public static func formatUptime(_ seconds: TimeInterval) -> String {

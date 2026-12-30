@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import IOKit
 import CSysBridge
 
 public final class CPUCollector {
@@ -11,14 +12,20 @@ public final class CPUCollector {
     }
 
     private var previousCores: [CoreTicks] = []
-    public let performanceCoreCount: Int
-    public let efficiencyCoreCount: Int
+    private let coreLevels: [CoreLevel]
+    private let levelByCore: [Int]
     public let machineModel: String
     public let chipName: String
 
     public init() {
-        self.performanceCoreCount = Self.readSysctlInt("hw.perflevel0.physicalcpu")
-        self.efficiencyCoreCount = Self.readSysctlInt("hw.perflevel1.physicalcpu")
+        let levels = Self.readCoreLevels()
+        if let assigned = Self.assignLevels(clusterTypes: Self.readClusterTypes(), levels: levels) {
+            self.coreLevels = levels
+            self.levelByCore = assigned
+        } else {
+            self.coreLevels = []
+            self.levelByCore = []
+        }
         self.machineModel = StringSanitizer.sanitize(Self.readSysctlString("hw.model"), maxLength: 48, fallback: "Mac")
         let brand = Self.readSysctlString("machdep.cpu.brand_string")
         self.chipName = StringSanitizer.sanitize(brand, maxLength: 48, fallback: "Apple Silicon")
@@ -26,8 +33,6 @@ public final class CPUCollector {
 
     public func sample(includePerCore: Bool) -> CPUMetrics {
         var metrics = CPUMetrics()
-        metrics.performanceCoreCount = performanceCoreCount
-        metrics.efficiencyCoreCount = efficiencyCoreCount
 
         var loads = [Double](repeating: 0, count: 3)
         if getloadavg(&loads, 3) == 3 {
@@ -89,11 +94,10 @@ public final class CPUCollector {
             perCore.reserveCapacity(coreCount)
         }
 
-        // Note: On Apple Silicon macOS, E-cores are typically indexed first (perflevel1) or P-cores depending on chip;
-        // when perflevel counts match total cores, label cleanly according to macOS topology.
-        let pCount = performanceCoreCount
-        let eCount = efficiencyCoreCount
-        let hasPerfLevels = (pCount > 0 && eCount > 0 && (pCount + eCount) == coreCount)
+        // Intel Macs and unknown layouts show one plain group instead of guessed core types.
+        let isKnownLayout = levelByCore.count == coreCount
+        metrics.coreLevels = isKnownLayout ? coreLevels : [CoreLevel(name: "CPU", count: coreCount)]
+        var numberInLevel = [Int](repeating: 0, count: metrics.coreLevels.count)
 
         for i in 0..<coreCount {
             let cur = currentCores[i]
@@ -109,38 +113,14 @@ public final class CPUCollector {
 
             if includePerCore {
                 let pct = dAll > 0 ? (Double(dUser + dSys) / Double(dAll)) * 100.0 : 0.0
-                let isPerf: Bool
-                let label: String
-                if hasPerfLevels {
-                    // On Apple Silicon (M1 Pro/Max, M2, M3), E-cores often appear first or last;
-                    // present P1..Pn and E1..Em clearly.
-                    if i < eCount {
-                        isPerf = false
-                        label = "E\(i + 1)"
-                    } else {
-                        isPerf = true
-                        label = "P\(i - eCount + 1)"
-                    }
-                } else {
-                    isPerf = true
-                    label = "C\(i + 1)"
-                }
-                perCore.append(CoreLoadSample(id: i, label: label, isPerformance: isPerf, usagePercent: pct))
+                let level = isKnownLayout ? levelByCore[i] : 0
+                numberInLevel[level] += 1
+                let label = "\(metrics.coreLevels[level].name.prefix(1))\(numberInLevel[level])"
+                perCore.append(CoreLoadSample(id: i, label: label, level: level, usagePercent: pct))
             }
         }
 
-        if includePerCore && hasPerfLevels {
-            // Sort so P1..Pn appear first, then E1..Em matching Stitch UI
-            perCore.sort { lhs, rhs in
-                if lhs.isPerformance != rhs.isPerformance {
-                    return lhs.isPerformance && !rhs.isPerformance
-                }
-                return lhs.id < rhs.id
-            }
-            metrics.perCoreLoads = perCore
-        } else if includePerCore {
-            metrics.perCoreLoads = perCore
-        }
+        metrics.perCoreLoads = perCore
 
         let grandTotal = totalUserDelta + totalSysDelta + totalIdleDelta
         if grandTotal > 0 {
@@ -153,6 +133,51 @@ public final class CPUCollector {
         }
 
         return metrics
+    }
+
+    /// Maps each core to a level using its device-tree cluster type: P is the fastest, then M, then E.
+    /// Core numbering does not follow level order (on M6: 6 Efficiency, 2 Super, 4 Performance).
+    public static func assignLevels(clusterTypes: [String], levels: [CoreLevel]) -> [Int]? {
+        let present = ["P", "M", "E"].filter(clusterTypes.contains)
+        guard !levels.isEmpty, present.count == levels.count else { return nil }
+        let assigned = clusterTypes.compactMap { present.firstIndex(of: $0) }
+        guard assigned.count == clusterTypes.count else { return nil }
+        for (index, level) in levels.enumerated() where assigned.filter({ $0 == index }).count != level.count {
+            return nil
+        }
+        return assigned
+    }
+
+    private static func readCoreLevels() -> [CoreLevel] {
+        (0..<min(8, readSysctlInt("hw.nperflevels"))).map { index in
+            CoreLevel(
+                name: StringSanitizer.sanitize(readSysctlString("hw.perflevel\(index).name"), maxLength: 24, fallback: "Level \(index)"),
+                count: readSysctlInt("hw.perflevel\(index).physicalcpu")
+            )
+        }
+    }
+
+    /// Cluster type letter for each core, ordered by core number.
+    private static func readClusterTypes() -> [String] {
+        let cpus = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/cpus")
+        guard cpus != IO_OBJECT_NULL else { return [] }
+        defer { IOObjectRelease(cpus) }
+        var iterator: io_iterator_t = IO_OBJECT_NULL
+        guard IORegistryEntryGetChildIterator(cpus, "IODeviceTree", &iterator) == KERN_SUCCESS else { return [] }
+        defer { IOObjectRelease(iterator) }
+
+        var types: [(core: Int, type: String)] = []
+        while case let cpu = IOIteratorNext(iterator), cpu != IO_OBJECT_NULL {
+            defer { IOObjectRelease(cpu) }
+            func property(_ key: String) -> Any? {
+                IORegistryEntryCreateCFProperty(cpu, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+            }
+            guard let type = property("cluster-type") as? Data,
+                  let core = (property("logical-cpu-id") as? NSNumber)?.intValue
+                    ?? (property("cpu-id") as? Data)?.first.map(Int.init) else { return [] }
+            types.append((core, String(decoding: type.prefix { $0 != 0 }, as: UTF8.self)))
+        }
+        return types.sorted { $0.core < $1.core }.map(\.type)
     }
 
     public static func readSysctlInt(_ name: String) -> Int {

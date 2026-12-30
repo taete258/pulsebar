@@ -7,23 +7,20 @@ public final class ProcessCollector {
     private var pidBuffer = [pid_t](repeating: 0, count: maxTrackedPIDs)
     private var previousCPUNS: [pid_t: UInt64] = [:]
     private var lastSampleTime: Date?
-    private let logicalCores: Double
 
-    public init() {
-        self.logicalCores = Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
-    }
+    public init() {}
 
     public func clearState() {
         previousCPUNS.removeAll(keepingCapacity: false)
         lastSampleTime = nil
     }
 
-    public func sample(limit: Int = 8, now: Date = Date()) -> (topCPU: [ProcessEntry], topMemory: [ProcessEntry]) {
+    public func sample(limit: Int = 8, now: Date = Date()) -> (topCPU: [ProcessEntry], topMemory: [ProcessEntry], apps: [ProcessEntry]) {
         let count = pidBuffer.withUnsafeMutableBufferPointer { buf -> Int in
             guard let base = buf.baseAddress else { return 0 }
             return Int(max(0, pb_list_pids(base, Int32(buf.count))))
         }
-        guard count > 0 else { return ([], []) }
+        guard count > 0 else { return ([], [], []) }
 
         let elapsedNS: Double
         if let prev = lastSampleTime {
@@ -50,13 +47,12 @@ public final class ProcessCollector {
             var cpuPct = 0.0
             if elapsedNS > 0, let prevNS = previousCPUNS[pid] {
                 let deltaNS = SafeArithmetic.safeDelta(sample.total_cpu_ns, prevNS)
-                // Normalize to 0..100% of total machine capacity (or per-core capped safely)
-                let singleCorePct = (Double(deltaNS) / elapsedNS) * 100.0
-                cpuPct = SafeArithmetic.clampFinite(singleCorePct / logicalCores * 2.0, min: 0, max: 100.0)
+                // Share of one core, like Activity Monitor: 100% is one busy core, so threads can exceed it
+                cpuPct = Double(deltaNS) / elapsedNS * 100.0
             }
 
             // Skip completely idle tiny background daemons to avoid unnecessary string allocations
-            if cpuPct < 0.05 && sample.phys_footprint_bytes < 15_000_000 {
+            if cpuPct < 0.3 && sample.phys_footprint_bytes < 15_000_000 {
                 continue
             }
 
@@ -88,7 +84,24 @@ public final class ProcessCollector {
         let cap = max(1, min(limit, 25))
         let topCPU = Array(entries.sorted { $0.cpuPercent > $1.cpuPercent }.prefix(cap))
         let topMem = Array(entries.sorted { $0.memoryBytes > $1.memoryBytes }.prefix(cap))
-        return (topCPU, topMem)
+        return (topCPU, topMem, Self.groupByApp(entries))
+    }
+
+    /// Adds helper processes to the app they belong to; processes outside an app stay separate.
+    public static func groupByApp(_ entries: [ProcessEntry]) -> [ProcessEntry] {
+        Dictionary(grouping: entries) { $0.bundlePath ?? "pid:\($0.pid)" }.values.map { group in
+            // The app's own process starts before its helpers
+            let main = group.min { $0.pid < $1.pid }!
+            guard let bundlePath = main.bundlePath else { return main }
+            return ProcessEntry(
+                pid: main.pid,
+                name: cleanDisplayName(rawName: "", bundlePath: bundlePath),
+                executablePath: main.executablePath,
+                bundlePath: bundlePath,
+                cpuPercent: group.reduce(0) { $0 + $1.cpuPercent },
+                memoryBytes: group.reduce(0) { $0 &+ $1.memoryBytes }
+            )
+        }
     }
 
     /// Walks an executable path like `/Applications/Arc.app/Contents/MacOS/Arc Helper` up to `/Applications/Arc.app`.

@@ -4,16 +4,19 @@ import PulseBarCore
 public struct PulseCard<Content: View>: View {
     private let isInteractive: Bool
     private let action: (() -> Void)?
+    private let fillsHeight: Bool
     private let content: Content
 
     @LocalState private var isHovering = false
 
     public init(
         action: (() -> Void)? = nil,
+        fillsHeight: Bool = false,
         @ViewBuilder content: () -> Content
     ) {
         self.isInteractive = (action != nil)
         self.action = action
+        self.fillsHeight = fillsHeight
         self.content = content()
     }
 
@@ -38,7 +41,7 @@ public struct PulseCard<Content: View>: View {
     private var cardBody: some View {
         content
             .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: fillsHeight ? .infinity : nil, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(PulseTheme.surface)
@@ -46,7 +49,7 @@ public struct PulseCard<Content: View>: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(
-                        isHovering ? PulseTheme.accentBlue.opacity(0.65) : PulseTheme.border,
+                        isHovering ? PulseTheme.accentBlue.opacity(0.65) : .clear,
                         lineWidth: 1
                     )
             )

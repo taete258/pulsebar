@@ -90,3 +90,30 @@ public struct SparklineCanvas: View {
         return path
     }
 }
+
+/// Two series sharing one scale, one drawn above the center line and one below it.
+struct MirroredAreaCanvas: View {
+    let up: [Float]
+    let down: [Float]
+    let upColor: Color
+    let downColor: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let mid = size.height / 2
+            let peak = max(1, up.max() ?? 0, down.max() ?? 0)
+            for (samples, color, sign) in [(up, upColor, CGFloat(-1)), (down, downColor, CGFloat(1))] where samples.count >= 2 {
+                var area = Path()
+                area.move(to: CGPoint(x: 0, y: mid))
+                for (i, value) in samples.enumerated() {
+                    let x = size.width * CGFloat(i) / CGFloat(samples.count - 1)
+                    area.addLine(to: CGPoint(x: x, y: mid + sign * CGFloat(max(0, value) / peak) * (mid - 1)))
+                }
+                area.addLine(to: CGPoint(x: size.width, y: mid))
+                area.closeSubpath()
+                context.fill(area, with: .color(color.opacity(0.75)))
+            }
+            context.fill(Path(CGRect(x: 0, y: mid - 0.5, width: size.width, height: 1)), with: .color(PulseTheme.border))
+        }
+    }
+}

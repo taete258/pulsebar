@@ -14,7 +14,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
     private let quickPopover = NSPopover()
 
     private var dashboardWindow: NSWindow?
-    private var customizerWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var onboardingWindow: NSWindow?
 
@@ -88,6 +87,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             .receive(on: RunLoop.main)
             .sink { [weak self] snap, settings in
                 self?.updateStatusBarButton(snapshot: snap, settings: settings)
+            }
+            .store(in: &cancellables)
+        coordinator.$settings
+            .map(\.appearance)
+            .removeDuplicates()
+            .sink { [weak self] choice in
+                let appearance = choice.flatMap { NSAppearance(named: $0 == .dark ? .darkAqua : .aqua) }
+                NSApp.appearance = appearance
+                // Popovers opened from the menu bar don't inherit the app's appearance
+                self?.popover.appearance = appearance
+                self?.quickPopover.appearance = appearance
             }
             .store(in: &cancellables)
     }
@@ -393,19 +403,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
                         showContextMenu()
                         return
                     }
-                    if coordinator.settings.dateClickOpensNotificationCenter {
-                        if NotificationCenterService.openNativeNotificationCenter() {
-                            return
-                        }
-                    }
-                    showQuickPopover(target: .dateTime, relativeTo: sender, rect: anchorRect) { [weak self] in
-                        AnyView(DateCalendarPopoverView(
-                            onOpenNotificationCenter: {
-                                self?.quickPopover.performClose(nil)
-                                if !NotificationCenterService.openNativeNotificationCenter() {
-                                    self?.openOnboardingWindow()
-                                }
-                            },
+                    showQuickPopover(target: .dateTime, relativeTo: sender, rect: anchorRect) {
+                        AnyView(DateTimePopoverView(
                             onOpenSettings: { [weak self] in self?.openSettingsWindow() },
                             onQuit: { NSApp.terminate(nil) }
                         ))
@@ -450,11 +449,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             let root = PopoverRootView(
                 coordinator: coordinator,
                 onOpenDashboard: { [weak self] in self?.openDashboardWindow() },
-                onOpenCustomizer: { [weak self] in self?.openCustomizerWindow() },
+                onOpenCustomizer: { [weak self] in self?.openSettingsWindow(tab: .popover) },
                 onOpenSettings: { [weak self] in self?.openSettingsWindow() },
                 onQuit: { NSApp.terminate(nil) }
             )
-            popover.contentViewController = NSHostingController(rootView: root)
+            // Taller content scrolls; 20 points leave room for the popover's arrow
+            let maxHeight = (sender.window?.screen?.visibleFrame.height ?? 800) - 20
+            popover.contentViewController = NSHostingController(rootView: CappedHeightLayout(maxHeight: maxHeight) { root })
             coordinator.setPopoverOpen(true)
             popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
@@ -504,7 +505,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
     private func showContextMenu() {
         let menu = NSMenu()
         menu.addItem(withTitle: "Open Dashboard", action: #selector(openDashboardMenuAction), keyEquivalent: "e")
-        menu.addItem(withTitle: "Customize Widgets…", action: #selector(openCustomizerMenuAction), keyEquivalent: "")
+        menu.addItem(withTitle: "Customize Popover…", action: #selector(openCustomizerMenuAction), keyEquivalent: "")
         menu.addItem(withTitle: "Settings…", action: #selector(openSettingsMenuAction), keyEquivalent: ",")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit PulseBar", action: #selector(quitMenuAction), keyEquivalent: "q")
@@ -517,7 +518,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
     }
 
     @objc private func openDashboardMenuAction() { openDashboardWindow() }
-    @objc private func openCustomizerMenuAction() { openCustomizerWindow() }
+    @objc private func openCustomizerMenuAction() { openSettingsWindow(tab: .popover) }
     @objc private func openSettingsMenuAction() { openSettingsWindow() }
     @objc private func quitMenuAction() { NSApp.terminate(nil) }
 
@@ -532,29 +533,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         }
         let win = makeManagedWindow(
             title: "PulseBar Dashboard",
-            size: NSSize(width: 1080, height: 700),
+            size: NSSize(width: 1080, height: 780),
             rootView: FullDashboardView(coordinator: coordinator)
         )
         dashboardWindow = win
         coordinator.setDashboardOpen(true)
-        win.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    public func openCustomizerWindow() {
-        if popover.isShown { popover.performClose(nil) }
-        if let existing = customizerWindow {
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-        let win = makeManagedWindow(
-            title: "PulseBar — Customize Widgets",
-            size: NSSize(width: 860, height: 500),
-            rootView: WidgetCustomizerView(coordinator: coordinator)
-        )
-        customizerWindow = win
-        updateAuxWindowState()
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -582,22 +565,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         win.makeKeyAndOrderFront(nil)
     }
 
-    public func openSettingsWindow() {
+    func openSettingsWindow(tab: SettingsTab = .general) {
         if popover.isShown { popover.performClose(nil) }
         if quickPopover.isShown { quickPopover.performClose(nil) }
+        let view = SettingsWindowView(coordinator: coordinator, tab: tab) { [weak self] in self?.openOnboardingWindow() }
         if let existing = settingsWindow {
+            // Asking for a tab switches an open window to it
+            if tab != .general {
+                let frame = existing.frame
+                existing.contentViewController = NSHostingController(rootView: view)
+                existing.setFrame(frame, display: true)
+            }
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let win = makeManagedWindow(
-            title: "PulseBar Settings",
-            size: NSSize(width: 860, height: 640),
-            rootView: SettingsWindowView(
-                coordinator: coordinator,
-                onOpenPermissions: { [weak self] in self?.openOnboardingWindow() }
-            )
-        )
+        let win = makeManagedWindow(title: "PulseBar Settings", size: NSSize(width: 880, height: 640), rootView: view)
         settingsWindow = win
         updateAuxWindowState()
         win.makeKeyAndOrderFront(nil)
@@ -612,10 +595,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             defer: false
         )
         win.title = title
-        win.appearance = NSAppearance(named: .darkAqua)
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.contentViewController = NSHostingController(rootView: rootView)
+        win.setContentSize(size) // The hosting controller shrinks the window to its minimum
         win.center()
         return win
     }
@@ -626,9 +609,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         if closing === dashboardWindow {
             dashboardWindow = nil
             coordinator.setDashboardOpen(false)
-        } else if closing === customizerWindow {
-            customizerWindow = nil
-            updateAuxWindowState()
         } else if closing === settingsWindow {
             settingsWindow = nil
             updateAuxWindowState()
@@ -640,7 +620,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
     }
 
     private func updateAuxWindowState() {
-        coordinator.setAuxiliaryWindowOpen(customizerWindow != nil || settingsWindow != nil || onboardingWindow != nil)
+        coordinator.setAuxiliaryWindowOpen(settingsWindow != nil || onboardingWindow != nil)
     }
 
     private static func menuBarSignature(
@@ -658,7 +638,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             settings.menuBarSeparator.rawValue,
             settings.menuBarFixedSlotWidth ? "F" : "V",
             settings.menuBarShowIcon ? "I" : "-",
-            settings.menuBarShowSparkline ? "S:\(snapshot.cpuHistory.count):\(Int((snapshot.cpuHistory.last ?? 0).rounded()))" : "-",
+            settings.menuBarShowSparkline ? "S:\(snapshot.cpuHistory.suffix(16).map { Int($0.rounded()) })" : "-",
             settings.orderedMenuBarItems.map(\.rawValue).joined(separator: ",")
         ]
         if settings.menuBarShowCPU { parts.append("c:\(Int(snapshot.cpu.totalPercent.rounded()))") }

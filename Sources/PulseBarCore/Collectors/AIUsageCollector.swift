@@ -4,15 +4,21 @@ import Foundation
 /// Security guarantees:
 /// - Never spawns shell subprocesses.
 /// - Never reads credentials, API keys, or *.pbtxt state files.
-/// - Refuses symlinks and caps scanned file count & per-file read size.
+/// - Refuses symlinks and caps scanned file count & read chunk size.
+/// - Reads Claude quota only through the user's own `claude` binary; that CLI contacts Anthropic, PulseBar does not.
 /// - Ollama queries are strictly locked to loopback http://127.0.0.1:<port>/api/ps with short timeouts.
 public final class AIUsageCollector: @unchecked Sendable {
-    private static let maxClaudeFilesScanned = 120
-    private static let maxClaudeFileReadBytes = 4 * 1024 * 1024 // 4 MB tail cap per JSONL file
+    private static let maxClaudeFilesScanned = 2_000
+    private static let claudeReadChunkBytes = 256 * 1024 // Larger chunks are no faster and keep more memory
+    private static let maxClaudeLineBytes = 64 * 1024 * 1024
+    private static let claudeQuotaInterval: TimeInterval = 15 * 60
+    private static let claudeQuotaRetryInterval: TimeInterval = 2 * 60
+    private static let claudeQuotaMaxAge: TimeInterval = 60 * 60
     private static let usageKey = Data("\"usage\"".utf8)
     private static let maxOllamaResponseBytes = 65_536
-    private static let maxAGYCLIOutputBytes = 65_536
+    private static let maxCLIOutputBytes = 65_536
     private let enableAGYCLIExec: Bool
+    private let claudeUsageOutput: () -> Data?
 
     private let claudeProjectsURL: URL
     private let agyRootURL: URL
@@ -21,6 +27,10 @@ public final class AIUsageCollector: @unchecked Sendable {
 
     private var lastSampleTime: Date?
     private var cachedMetrics = AIUsageMetrics()
+    private var lastProviders: [Bool]?
+    private var claudeLogs: [String: ClaudeLogState] = [:]
+    private var claudeQuota: ClaudeQuota?
+    private var lastQuotaAttempt: Date?
 
     private let isoWithFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -49,7 +59,8 @@ public final class AIUsageCollector: @unchecked Sendable {
         claudeProjectsURL: URL? = nil,
         agyRootURL: URL? = nil,
         agyCLIRootURL: URL? = nil,
-        enableAGYCLIExec: Bool = true
+        enableAGYCLIExec: Bool = true,
+        claudeUsageOutput: @escaping () -> Data? = AIUsageCollector.runClaudeUsage
     ) {
         let home = FileManager.default.homeDirectoryForCurrentUser
         self.claudeProjectsURL = claudeProjectsURL
@@ -59,6 +70,7 @@ public final class AIUsageCollector: @unchecked Sendable {
         self.agyCLIRootURL = agyCLIRootURL
             ?? home.appendingPathComponent(".gemini/antigravity-cli", isDirectory: true)
         self.enableAGYCLIExec = enableAGYCLIExec
+        self.claudeUsageOutput = claudeUsageOutput
         self.calendar = Calendar(identifier: .gregorian)
     }
 
@@ -76,7 +88,10 @@ public final class AIUsageCollector: @unchecked Sendable {
             return disabled
         }
 
-        if !forceRefresh {
+        let providers = [settings.aiClaudeCodeEnabled, settings.aiAGYCLIEnabled, settings.aiOllamaEnabled]
+        let providersChanged = lastProviders != providers
+        lastProviders = providers
+        if !forceRefresh && !providersChanged && cachedMetrics.isEnabled {
             if settings.aiRefreshInterval == 0, lastSampleTime != nil {
                 return cachedMetrics
             }
@@ -94,7 +109,7 @@ public final class AIUsageCollector: @unchecked Sendable {
         var agyByDay = Dictionary(uniqueKeysWithValues: dayKeys.map { ($0.key, 0) })
 
         if settings.aiClaudeCodeEnabled {
-            result.claude = scanClaudeCode(now: now, settings: settings, claudeByDay: &claudeByDay)
+            result.claude = scanClaudeCode(now: now, claudeByDay: &claudeByDay)
         }
         if settings.aiAGYCLIEnabled {
             result.agy = scanAGYCLI(now: now, settings: settings, agyByDay: &agyByDay)
@@ -112,16 +127,108 @@ public final class AIUsageCollector: @unchecked Sendable {
             )
         }
 
-        let minRemaining = min(
-            result.claude.isAvailable ? min(result.claude.fiveHourWindow.remainingPercent, result.claude.weeklyWindow.remainingPercent) : 100,
-            result.agy.isAvailable ? min(result.agy.fiveHourWindow.remainingPercent, result.agy.weeklyWindow.remainingPercent) : 100
-        )
-        result.remainingBudgetPercent = minRemaining
-        result.isLowBudgetAlert = minRemaining <= Double(settings.aiAlertThresholdPercent)
-
+        applyClaudeQuota(to: &result, settings: settings, now: now)
         cachedMetrics = result
         lastSampleTime = now
         return result
+    }
+
+    // MARK: - Live Claude Quota (`claude -p /usage`, no shell, uses no tokens)
+
+    struct ClaudeQuota {
+        let fiveHour: QuotaWindowStats
+        let weekly: QuotaWindowStats
+        let fetchedAt: Date
+    }
+
+    /// Fetches the plan quota when it is due and returns updated metrics, or nil when nothing was fetched.
+    public func refreshClaudeQuota(settings: AppSettings, now: Date = Date(), force: Bool = false) -> AIUsageMetrics? {
+        guard settings.aiTrackingEnabled, settings.aiClaudeCodeEnabled, cachedMetrics.isEnabled else { return nil }
+        if !force, let last = lastQuotaAttempt {
+            let isCurrent = claudeQuota?.fetchedAt == last && !hasPassedReset(claudeQuota, now: now)
+            let wait = isCurrent ? Self.claudeQuotaInterval : Self.claudeQuotaRetryInterval
+            if now.timeIntervalSince(last) < wait { return nil }
+        }
+        lastQuotaAttempt = now
+        if let data = claudeUsageOutput(), let windows = Self.parseClaudeUsage(data, now: now) {
+            claudeQuota = ClaudeQuota(fiveHour: windows.fiveHour, weekly: windows.weekly, fetchedAt: now)
+        }
+        applyClaudeQuota(to: &cachedMetrics, settings: settings, now: now)
+        return cachedMetrics
+    }
+
+    private func hasPassedReset(_ quota: ClaudeQuota?, now: Date) -> Bool {
+        [quota?.fiveHour.resetAt, quota?.weekly.resetAt].contains { $0.map { $0 <= now } ?? false }
+    }
+
+    private func applyClaudeQuota(to metrics: inout AIUsageMetrics, settings: AppSettings, now: Date) {
+        // An old quota or one from before a reset would mislead, so show none instead.
+        if let quota = claudeQuota, settings.aiClaudeCodeEnabled,
+           now.timeIntervalSince(quota.fetchedAt) < Self.claudeQuotaMaxAge, !hasPassedReset(quota, now: now) {
+            metrics.claude.fiveHourWindow = quota.fiveHour
+            metrics.claude.weeklyWindow = quota.weekly
+            metrics.claude.quotaUpdatedAt = quota.fetchedAt
+        } else {
+            metrics.claude.quotaUpdatedAt = nil
+        }
+
+        var windows: [QuotaWindowStats] = []
+        if metrics.claude.isLiveQuota { windows += [metrics.claude.fiveHourWindow, metrics.claude.weeklyWindow] }
+        if metrics.agy.isAvailable { windows += [metrics.agy.fiveHourWindow, metrics.agy.weeklyWindow] }
+        metrics.remainingBudgetPercent = windows.map(\.remainingPercent).min()
+        metrics.isLowBudgetAlert = (metrics.remainingBudgetPercent ?? 100) <= Double(settings.aiAlertThresholdPercent)
+    }
+
+    public static func runClaudeUsage() -> Data? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return runCLI(
+            candidates: ["\(home)/.local/bin/claude", "\(home)/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"],
+            // No session file, MCP servers, or user settings, so the user's own hooks never run.
+            arguments: ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""],
+            timeout: 20
+        )
+    }
+
+    /// Parses the text `/usage` prints. The format is undocumented, so anything unexpected returns nil.
+    public static func parseClaudeUsage(_ data: Data, now: Date = Date()) -> (fiveHour: QuotaWindowStats, weekly: QuotaWindowStats)? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              root["is_error"] as? Bool != true,
+              let text = root["result"] as? String else { return nil }
+
+        func window(_ label: String) -> QuotaWindowStats? {
+            guard let line = text.split(separator: "\n").first(where: { $0.hasPrefix(label + ":") }),
+                  let match = line.firstMatch(of: /: (\d+(?:\.\d+)?)% used/),
+                  let used = Double(match.1), used <= 100 else { return nil }
+            return QuotaWindowStats(
+                used: Int(used.rounded()),
+                limit: 100,
+                resetAt: parseReset(String(line), now: now),
+                unitLabel: "left",
+                exactRemainingPercent: 100 - used
+            )
+        }
+        guard let fiveHour = window("Current session"), let weekly = window("Current week (all models)") else { return nil }
+        return (fiveHour, weekly)
+    }
+
+    /// Reads e.g. "resets Jan 6, 2027 at 1pm (Asia/Bangkok)" or "resets 7:30pm (Asia/Bangkok)" as the next such time.
+    private static func parseReset(_ line: String, now: Date) -> Date? {
+        let pattern = /resets (?:([A-Z][a-z]{2}) (\d{1,2})(?:, \d{4})? at )?(\d{1,2})(?::(\d{2}))?(am|pm) \(([^)]+)\)/
+        guard let match = line.firstMatch(of: pattern),
+              let hour = Int(match.3), (1...12).contains(hour),
+              let zone = TimeZone(identifier: String(match.6)) else { return nil }
+        var parts = DateComponents()
+        parts.hour = hour % 12 + (match.5 == "pm" ? 12 : 0)
+        parts.minute = match.4.flatMap { Int($0) } ?? 0
+        if let name = match.1, let day = match.2 {
+            let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+            guard let month = months.firstIndex(of: String(name)) else { return nil }
+            parts.month = month + 1
+            parts.day = Int(day)
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        return calendar.nextDate(after: now, matching: parts, matchingPolicy: .nextTime)
     }
 
     // MARK: - Strict Loopback Validation (Public for Tests)
@@ -145,10 +252,9 @@ public final class AIUsageCollector: @unchecked Sendable {
         return url.user == nil && url.password == nil
     }
 
-    // MARK: - Claude Code CLI Scanner (Read-Only Bounded JSONL)
+    // MARK: - Claude Code CLI Scanner (Read-Only Incremental JSONL)
 
     private struct ClaudeUsageSample {
-        let date: Date
         let dayKey: String
         let input: Int
         let output: Int
@@ -156,121 +262,83 @@ public final class AIUsageCollector: @unchecked Sendable {
         var total: Int { input + output }
     }
 
-    private func scanClaudeCode(now: Date, settings: AppSettings, claudeByDay: inout [String: Int]) -> ClaudeCodeStats {
-        var stats = ClaudeCodeStats()
-        stats.fiveHourWindow = QuotaWindowStats(used: 0, limit: settings.aiClaude5hTokenLimit, resetAt: now.addingTimeInterval(5 * 3600), unitLabel: "tok")
-        stats.weeklyWindow = QuotaWindowStats(used: 0, limit: settings.aiClaudeWeeklyTokenLimit, resetAt: nextWeeklyReset(from: now), unitLabel: "tok")
+    /// What has been read from one log so far; logs only grow, so later scans read just the new bytes.
+    private struct ClaudeLogState {
+        let name: String
+        let created: Date?
+        var offset = 0
+        var samples: [String: ClaudeUsageSample] = [:]
+        var lastModel: (date: Date, name: String)?
+    }
 
+    private func scanClaudeCode(now: Date, claudeByDay: inout [String: Int]) -> ClaudeCodeStats {
+        var stats = ClaudeCodeStats()
         let fm = FileManager.default
-        guard fm.fileExists(atPath: claudeProjectsURL.path) else {
-            return stats
-        }
-        guard !isSymlink(claudeProjectsURL) else {
+        guard fm.fileExists(atPath: claudeProjectsURL.path), !isSymlink(claudeProjectsURL) else {
+            claudeLogs = [:]
             return stats
         }
         stats.isAvailable = true
 
-        let fiveHourCutoff = now.addingTimeInterval(-5 * 3600)
-        let weeklyCutoff = now.addingTimeInterval(-7 * 86400)
-        let dayCutoff = calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: now)) ?? weeklyCutoff
+        let dayCutoff = calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: now)) ?? now.addingTimeInterval(-7 * 86400)
         let todayKey = dayKeyFormatter.string(from: now)
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .creationDateKey, .fileSizeKey]
 
         guard let enumerator = fm.enumerator(
             at: claudeProjectsURL,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey],
+            includingPropertiesForKeys: Array(keys),
             options: [.skipsHiddenFiles, .skipsPackageDescendants]
         ) else {
             return stats
         }
 
-        var candidateFiles: [(url: URL, mtime: Date, size: Int)] = []
+        var candidateFiles: [(url: URL, mtime: Date, created: Date?, size: Int)] = []
         for case let fileURL as URL in enumerator {
             guard fileURL.pathExtension.lowercased() == "jsonl" else { continue }
-            guard let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]),
+            guard let vals = try? fileURL.resourceValues(forKeys: keys),
                   vals.isSymbolicLink != true,
                   vals.isRegularFile == true,
                   let mtime = vals.contentModificationDate,
                   mtime >= dayCutoff else {
                 continue
             }
-            candidateFiles.append((fileURL, mtime, vals.fileSize ?? 0))
+            candidateFiles.append((fileURL, mtime, vals.creationDate, vals.fileSize ?? 0))
         }
-
         candidateFiles.sort { $0.mtime > $1.mtime }
         let limited = candidateFiles.prefix(Self.maxClaudeFilesScanned)
-        var sessionsTodaySet = Set<String>()
-        var tokens5h = 0
-        var oldest5h: Date?
-        var tokensWeek = 0
-        var oldestWeek: Date?
+        stats.lastActivity = limited.first?.mtime
+
+        var logs: [String: ClaudeLogState] = [:]
         // Claude Code repeats a message's usage on several lines (and in resumed sessions), so keep one per message id.
         var usageByMessage: [String: ClaudeUsageSample] = [:]
+        var lastModel: (date: Date, name: String)?
 
         for entry in limited {
-            autoreleasepool {
-                if entry.mtime > (stats.lastActivity ?? .distantPast) {
-                    stats.lastActivity = entry.mtime
-                }
-                guard let data = readBoundedTail(of: entry.url, fileSize: entry.size, maxBytes: Self.maxClaudeFileReadBytes) else {
-                    return
-                }
+            var log = claudeLogs[entry.url.path] ?? ClaudeLogState(name: entry.url.path, created: entry.created)
+            if log.created != entry.created || entry.size < log.offset {
+                log = ClaudeLogState(name: entry.url.path, created: entry.created) // Replaced or truncated: read it again
+            }
+            if entry.size > log.offset {
+                readNewLines(of: entry.url, mtime: entry.mtime, since: dayCutoff, into: &log)
+            }
+            logs[entry.url.path] = log
 
-                let isTruncated = entry.size > Self.maxClaudeFileReadBytes
-                // Split raw bytes: about 10% faster per scan than splitting Data.
-                let lines = data.withUnsafeBytes { bytes in
-                    bytes.split(separator: UInt8(ascii: "\n")).map { $0.startIndex..<$0.endIndex }
-                }
-                let startIndex = (isTruncated && lines.count > 1) ? 1 : 0
-
-                for lineRange in lines[startIndex...] {
-                    let line = data[lineRange]
-                    guard line.range(of: Self.usageKey) != nil,
-                          let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
-                        continue
-                    }
-
-                    let timestampStr = obj["timestamp"] as? String
-                    let sampleDate = parseISO(timestampStr) ?? entry.mtime
-                    let sampleDayKey = dayKeyFormatter.string(from: sampleDate)
-
-                    let message = obj["message"] as? [String: Any]
-                    let usage = (message?["usage"] as? [String: Any]) ?? (obj["usage"] as? [String: Any])
-                    guard let usage else { continue }
-
-                    let inputTok = max(0, (usage["input_tokens"] as? Int) ?? 0)
-                    let outputTok = max(0, (usage["output_tokens"] as? Int) ?? 0)
-                    let cacheTok = max(0, (usage["cache_read_input_tokens"] as? Int) ?? 0)
-                    let sample = ClaudeUsageSample(date: sampleDate, dayKey: sampleDayKey, input: inputTok, output: outputTok, cacheRead: cacheTok)
-                    let messageKey = (message?["id"] as? String) ?? "\(entry.url.path)#\(lineRange.lowerBound)"
-                    // Early streamed lines can carry partial counts; the largest is the final one.
-                    if sample.total >= (usageByMessage[messageKey]?.total ?? 0) {
-                        usageByMessage[messageKey] = sample
-                    }
-
-                    if sampleDayKey == todayKey {
-                        sessionsTodaySet.insert(entry.url.lastPathComponent)
-                    }
-
-                    if let modelRaw = message?["model"] as? String, !modelRaw.isEmpty,
-                       sampleDate >= (stats.lastActivity ?? .distantPast) || stats.lastModel == "—" {
-                        stats.lastModel = StringSanitizer.sanitize(modelRaw, maxLength: 32, fallback: "—")
-                    }
-                }
+            usageByMessage.merge(log.samples) { $1.total >= $0.total ? $1 : $0 }
+            if let model = log.lastModel, model.date > (lastModel?.date ?? .distantPast) {
+                lastModel = model
+            }
+            // Subagent logs belong to a session that is already counted
+            if !entry.url.path.contains("/subagents/"), log.samples.values.contains(where: { $0.dayKey == todayKey }) {
+                stats.sessionsToday += 1
             }
         }
+        claudeLogs = logs
+        if let lastModel { stats.lastModel = lastModel.name }
 
         for sample in usageByMessage.values {
-            if claudeByDay[sample.dayKey] != nil {
-                claudeByDay[sample.dayKey, default: 0] += sample.total
+            if let dayTotal = claudeByDay[sample.dayKey] {
+                claudeByDay[sample.dayKey] = dayTotal + sample.total
                 stats.totalTokens7d += sample.total
-            }
-            if sample.date >= fiveHourCutoff {
-                tokens5h += sample.total
-                oldest5h = min(oldest5h ?? sample.date, sample.date)
-            }
-            if sample.date >= weeklyCutoff {
-                tokensWeek += sample.total
-                oldestWeek = min(oldestWeek ?? sample.date, sample.date)
             }
             if sample.dayKey == todayKey {
                 stats.inputTokensToday += sample.input
@@ -278,21 +346,68 @@ public final class AIUsageCollector: @unchecked Sendable {
                 stats.cacheReadTokensToday += sample.cacheRead
             }
         }
-
-        stats.sessionsToday = sessionsTodaySet.count
-        stats.fiveHourWindow = QuotaWindowStats(
-            used: tokens5h,
-            limit: settings.aiClaude5hTokenLimit,
-            resetAt: oldest5h?.addingTimeInterval(5 * 3600) ?? now.addingTimeInterval(5 * 3600),
-            unitLabel: "tok"
-        )
-        stats.weeklyWindow = QuotaWindowStats(
-            used: tokensWeek,
-            limit: settings.aiClaudeWeeklyTokenLimit,
-            resetAt: oldestWeek?.addingTimeInterval(7 * 86400) ?? nextWeeklyReset(from: now),
-            unitLabel: "tok"
-        )
         return stats
+    }
+
+    private func readNewLines(of url: URL, mtime: Date, since cutoff: Date, into log: inout ClaudeLogState) {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return }
+        defer { try? handle.close() }
+        guard (try? handle.seek(toOffset: UInt64(log.offset))) != nil else { return }
+
+        var pending = Data()
+        var atEnd = false
+        while !atEnd {
+            autoreleasepool {
+                guard let chunk = try? handle.read(upToCount: Self.claudeReadChunkBytes), !chunk.isEmpty else {
+                    // The last line may still be being written: count it if complete, but read it again next time.
+                    parseLine(pending, at: log.offset, mtime: mtime, since: cutoff, into: &log)
+                    atEnd = true
+                    return
+                }
+                pending.append(chunk)
+                // Inside a long line: keep reading rather than rescanning everything so far
+                let hasNewline = chunk.withUnsafeBytes { $0.contains(UInt8(ascii: "\n")) }
+                guard hasNewline || pending.count > Self.maxClaudeLineBytes else { return }
+                let ranges = pending.withUnsafeBytes { bytes in
+                    bytes.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).map { $0.startIndex..<$0.endIndex }
+                }
+                for range in ranges.dropLast() {
+                    parseLine(pending[range], at: log.offset + range.lowerBound, mtime: mtime, since: cutoff, into: &log)
+                }
+                let consumed = ranges.last?.lowerBound ?? 0
+                log.offset += consumed
+                pending = Data(pending[consumed...])
+                if pending.count > Self.maxClaudeLineBytes {
+                    log.offset += pending.count // Skip an absurdly long line instead of rereading it every scan
+                    atEnd = true
+                }
+            }
+        }
+    }
+
+    private func parseLine(_ line: Data, at offset: Int, mtime: Date, since cutoff: Date, into log: inout ClaudeLogState) {
+        guard line.range(of: Self.usageKey) != nil,
+              let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
+        let message = obj["message"] as? [String: Any]
+        guard let usage = (message?["usage"] as? [String: Any]) ?? (obj["usage"] as? [String: Any]) else { return }
+        let date = parseISO(obj["timestamp"] as? String) ?? mtime
+        guard date >= cutoff else { return }
+
+        let sample = ClaudeUsageSample(
+            dayKey: dayKeyFormatter.string(from: date),
+            input: max(0, (usage["input_tokens"] as? Int) ?? 0),
+            output: max(0, (usage["output_tokens"] as? Int) ?? 0),
+            cacheRead: max(0, (usage["cache_read_input_tokens"] as? Int) ?? 0)
+        )
+        let key = (message?["id"] as? String) ?? "\(log.name)#\(offset)"
+        // Early streamed lines can carry partial counts; the largest is the final one.
+        if sample.total >= (log.samples[key]?.total ?? 0) {
+            log.samples[key] = sample
+        }
+        if let model = message?["model"] as? String, !model.isEmpty, model != "<synthetic>",
+           date >= (log.lastModel?.date ?? .distantPast) {
+            log.lastModel = (date, StringSanitizer.sanitize(model, maxLength: 32, fallback: "—"))
+        }
     }
 
     // MARK: - AGY CLI Metadata Scanner (No credentials / pbtxt read)
@@ -415,29 +530,40 @@ public final class AIUsageCollector: @unchecked Sendable {
             "/opt/homebrew/bin/agy",
             "/usr/local/bin/agy"
         ]
+        guard let data = Self.runCLI(candidates: candidates, arguments: ["usage", "--json"], timeout: 6) else {
+            return nil
+        }
+        return Self.parseAGYUsageJSON(data)
+    }
+
+    private static func runCLI(candidates: [String], arguments: [String], timeout: TimeInterval) -> Data? {
         guard let binaryPath = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             return nil
         }
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binaryPath)
-        proc.arguments = ["usage", "--json"]
+        proc.arguments = arguments
+        proc.currentDirectoryURL = FileManager.default.temporaryDirectory
+        // Apps opened from Finder get a minimal PATH; npm-installed CLIs need to find `node`.
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        proc.environment = environment
         proc.standardInput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
 
         let stdoutPipe = Pipe()
         proc.standardOutput = stdoutPipe
 
+        let sem = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in sem.signal() }
         do {
             try proc.run()
         } catch {
             return nil
         }
 
-        let sem = DispatchSemaphore(value: 0)
-        proc.terminationHandler = { _ in sem.signal() }
-
-        let wait = sem.wait(timeout: .now() + 6.0)
+        let wait = sem.wait(timeout: .now() + timeout)
         if wait == .timedOut {
             proc.terminate()
             return nil
@@ -446,11 +572,11 @@ public final class AIUsageCollector: @unchecked Sendable {
             return nil
         }
 
-        guard let data = try? stdoutPipe.fileHandleForReading.read(upToCount: Self.maxAGYCLIOutputBytes),
+        guard let data = try? stdoutPipe.fileHandleForReading.read(upToCount: maxCLIOutputBytes),
               !data.isEmpty else {
             return nil
         }
-        return Self.parseAGYUsageJSON(data)
+        return data
     }
 
     public static func parseAGYUsageJSON(_ data: Data) -> [AGYQuotaGroupStats]? {
@@ -606,15 +732,6 @@ public final class AIUsageCollector: @unchecked Sendable {
 
     private func isSymlink(_ url: URL) -> Bool {
         (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
-    }
-
-    private func readBoundedTail(of url: URL, fileSize: Int, maxBytes: Int) -> Data? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        if fileSize > maxBytes {
-            try? handle.seek(toOffset: UInt64(fileSize - maxBytes))
-        }
-        return try? handle.read(upToCount: maxBytes)
     }
 }
 

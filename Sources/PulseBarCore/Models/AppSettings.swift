@@ -71,16 +71,16 @@ public enum MenuBarItemKind: String, Codable, CaseIterable, Identifiable, Sendab
 
     public var label: String {
         switch self {
-        case .cpu: return "CPU %"
-        case .gpu: return "GPU %"
-        case .temp: return "Temp"
-        case .ram: return "RAM %"
-        case .net: return "Net ↓↑"
+        case .cpu: return "CPU"
+        case .gpu: return "GPU"
+        case .temp: return "Temperature"
+        case .ram: return "Memory"
+        case .net: return "Network speed"
         case .wifi: return "Wi-Fi"
-        case .power: return "Power W"
+        case .power: return "Power"
         case .battery: return "Battery"
         case .language: return "Language"
-        case .dateTime: return "Date & Time"
+        case .dateTime: return "Date and time"
         }
     }
 
@@ -98,6 +98,11 @@ public enum MenuBarItemKind: String, Codable, CaseIterable, Identifiable, Sendab
         }
         return result
     }
+}
+
+public enum AppearancePreference: String, Codable, Sendable {
+    case light
+    case dark
 }
 
 public enum PopoverViewMode: String, Codable, CaseIterable, Sendable {
@@ -184,8 +189,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var aiOllamaPort: Int = 11434
     public var aiRefreshInterval: Double = 30.0 // 0 = Manual Only
     public var aiDailyTokenBudget: Int = 500_000
-    public var aiClaude5hTokenLimit: Int = 200_000
-    public var aiClaudeWeeklyTokenLimit: Int = 2_000_000
     public var aiAGY5hConvLimit: Int = 20
     public var aiAGYWeeklyConvLimit: Int = 100
     public var aiAlertThresholdPercent: Int = 15
@@ -213,7 +216,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var orderedMenuBarItems: [MenuBarItemKind] {
         MenuBarItemKind.normalizedOrder(menuBarItemOrder)
     }
-    public var dateClickOpensNotificationCenter: Bool = true
     public var hasCompletedOnboarding: Bool = false
     public var batteryPowerMode: BatteryPowerMode = .auto
     public var menuBarShowLabels: Bool = true
@@ -222,6 +224,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var menuBarItemSpacing: Double = 5.0
     public var menuBarSeparator: MenuBarSeparator = .space
     public var popoverViewMode: PopoverViewMode = .bentoGrid
+    /// Nil follows the system, and lets settings.json files saved before this option load.
+    public var appearance: AppearancePreference? = nil
     public var temperatureUnit: TemperatureUnitPreference = .celsius
     public var throughputUnit: ThroughputUnitPreference = .megabytesPerSec
     public var widgets: [WidgetLayoutItem] = .defaultLayout
@@ -290,8 +294,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         }
         copy.aiOllamaPort = min(65_535, max(1_024, aiOllamaPort))
         copy.aiDailyTokenBudget = min(100_000_000, max(10_000, aiDailyTokenBudget))
-        copy.aiClaude5hTokenLimit = min(50_000_000, max(10_000, aiClaude5hTokenLimit))
-        copy.aiClaudeWeeklyTokenLimit = min(500_000_000, max(50_000, aiClaudeWeeklyTokenLimit))
         copy.aiAGY5hConvLimit = min(1_000, max(1, aiAGY5hConvLimit))
         copy.aiAGYWeeklyConvLimit = min(10_000, max(5, aiAGYWeeklyConvLimit))
         copy.aiAlertThresholdPercent = min(50, max(5, aiAlertThresholdPercent))

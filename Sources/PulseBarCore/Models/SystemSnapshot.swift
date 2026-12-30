@@ -12,16 +12,27 @@ public enum PopoverModule: String, CaseIterable, Codable, Sendable, Identifiable
     public var id: String { rawValue }
 }
 
+/// A group of identical cores, fastest first (e.g. Super, Performance, Efficiency).
+public struct CoreLevel: Sendable, Equatable {
+    public let name: String
+    public let count: Int
+
+    public init(name: String, count: Int) {
+        self.name = name
+        self.count = count
+    }
+}
+
 public struct CoreLoadSample: Sendable, Equatable, Identifiable {
     public let id: Int
     public let label: String
-    public let isPerformance: Bool
+    public let level: Int // Index into CPUMetrics.coreLevels
     public let usagePercent: Double
 
-    public init(id: Int, label: String, isPerformance: Bool, usagePercent: Double) {
+    public init(id: Int, label: String, level: Int, usagePercent: Double) {
         self.id = id
         self.label = label
-        self.isPerformance = isPerformance
+        self.level = level
         self.usagePercent = SafeArithmetic.clampFinite(usagePercent, min: 0, max: 100)
     }
 }
@@ -34,8 +45,7 @@ public struct CPUMetrics: Sendable, Equatable {
     public var loadAvg1: Double = 0
     public var loadAvg5: Double = 0
     public var loadAvg15: Double = 0
-    public var performanceCoreCount: Int = 0
-    public var efficiencyCoreCount: Int = 0
+    public var coreLevels: [CoreLevel] = []
     public var perCoreLoads: [CoreLoadSample] = []
     public var temperatureC: Double = 0
 
@@ -159,15 +169,6 @@ public struct ProcessEntry: Sendable, Equatable, Identifiable {
 
     public var id: Int32 { pid }
 
-    public var impactLabel: String {
-        if cpuPercent >= 12.0 || memoryBytes >= 2_500_000_000 {
-            return "High"
-        } else if cpuPercent >= 4.0 || memoryBytes >= 1_000_000_000 {
-            return "Medium"
-        }
-        return "Low"
-    }
-
     public init(
         pid: Int32,
         name: String,
@@ -261,8 +262,11 @@ public struct ClaudeCodeStats: Sendable, Equatable {
     public var outputTokensToday: Int = 0
     public var cacheReadTokensToday: Int = 0
     public var totalTokens7d: Int = 0
-    public var fiveHourWindow = QuotaWindowStats(limit: 200_000, unitLabel: "tok")
-    public var weeklyWindow = QuotaWindowStats(limit: 2_000_000, unitLabel: "tok")
+    public var fiveHourWindow = QuotaWindowStats()
+    public var weeklyWindow = QuotaWindowStats()
+    /// When the CLI last reported the plan quota; nil means the two windows hold no real data.
+    public var quotaUpdatedAt: Date? = nil
+    public var isLiveQuota: Bool { quotaUpdatedAt != nil }
     public var lastModel: String = "—"
     public var lastActivity: Date? = nil
 
@@ -322,11 +326,64 @@ public struct AIUsageMetrics: Sendable, Equatable {
     public var agy = AGYCLIStats()
     public var ollama = OllamaLocalStats()
     public var daily7d: [DailyTokenBucket] = []
-    public var remainingBudgetPercent: Double = 100
+    /// Lowest remaining quota across providers; nil when none reports one.
+    public var remainingBudgetPercent: Double? = nil
     public var isLowBudgetAlert: Bool = false
     public var lastUpdated: Date? = nil
 
     public init() {}
+}
+
+/// One moment of the Dashboard charts. Timed, because the refresh rate varies and sampling pauses while no window is open.
+public struct HistoryPoint: Sendable, Equatable {
+    public let time: Date
+    public let cpuPercent: Double
+    public let gpuPercent: Double
+    public let memoryPercent: Double
+    public let networkBytesPerSec: Double
+    public let diskBytesPerSec: Double
+    public let watts: Double
+
+    public init(time: Date, snapshot s: SystemSnapshot) {
+        self.time = time
+        cpuPercent = s.cpu.totalPercent
+        gpuPercent = s.gpu.utilizationPercent
+        memoryPercent = s.memory.usedPercent
+        networkBytesPerSec = s.network.downloadBytesPerSec + s.network.uploadBytesPerSec
+        diskBytesPerSec = s.disk.readBytesPerSec + s.disk.writeBytesPerSec
+        watts = s.power.currentUseWatts
+    }
+}
+
+public extension Array where Element == HistoryPoint {
+    /// Adds a point and drops those older than the longest chart range.
+    mutating func record(_ point: HistoryPoint, keepingSeconds: TimeInterval = 120) {
+        append(point)
+        // The one point past the edge lets the line reach the left side of the chart
+        let firstInside = firstIndex { point.time.timeIntervalSince($0.time) <= keepingSeconds } ?? 0
+        if firstInside > 1 { removeFirst(firstInside - 1) }
+    }
+
+    /// Unbroken stretches: a gap longer than the slowest refresh means nothing was sampled.
+    func segments(maxGap: TimeInterval = 12) -> [ArraySlice<HistoryPoint>] {
+        var result = [ArraySlice<HistoryPoint>]()
+        var start = startIndex
+        for i in indices.dropFirst() where self[i].time.timeIntervalSince(self[i - 1].time) > maxGap {
+            result.append(self[start..<i])
+            start = i
+        }
+        if start < endIndex { result.append(self[start...]) }
+        return result
+    }
+}
+
+/// Something the user should look at, most urgent first.
+public enum HealthAlert: String, CaseIterable, Sendable {
+    case memory = "Memory is almost full"
+    case heat = "Your Mac is running hot"
+    case battery = "Battery is low"
+    case disk = "Disk is almost full"
+    case aiQuota = "AI quota is low"
 }
 
 public struct SystemSnapshot: Sendable, Equatable {
@@ -346,12 +403,28 @@ public struct SystemSnapshot: Sendable, Equatable {
 
     public var topCPUProcesses: [ProcessEntry] = []
     public var topMemoryProcesses: [ProcessEntry] = []
+    /// Like the process lists, with helper processes added to their app.
+    public var topCPUApps: [ProcessEntry] = []
+    public var topMemoryApps: [ProcessEntry] = []
 
     public var cpuHistory: [Float] = []
     public var gpuHistory: [Float] = []
     public var memoryHistory: [Float] = []
     public var netDownHistory: [Float] = []
     public var netUpHistory: [Float] = []
+    public var history: [HistoryPoint] = []
 
     public init() {}
+
+    public var healthAlerts: [HealthAlert] {
+        HealthAlert.allCases.filter {
+            switch $0 {
+            case .memory: return memory.pressureLevel == .critical
+            case .heat: return ["High", "Critical"].contains(power.thermalStateLabel)
+            case .battery: return power.hasBattery && !power.isExternalPowerConnected && power.batteryPercent <= 15
+            case .disk: return disk.usedPercent >= 95
+            case .aiQuota: return aiUsage.isEnabled && aiUsage.isLowBudgetAlert
+            }
+        }
+    }
 }

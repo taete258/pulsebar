@@ -47,7 +47,6 @@ let package = Package(
                 .linkedFramework("Carbon"),
                 .linkedFramework("CoreWLAN"),
                 .linkedFramework("CoreLocation"),
-                .linkedFramework("EventKit"),
                 .linkedFramework("Security"),
                 .linkedFramework("LocalAuthentication")
             ]

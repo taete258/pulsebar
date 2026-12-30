@@ -10,7 +10,6 @@ private final class TelemetryWorker: @unchecked Sendable {
     private let diskCollector = DiskCollector()
     private let powerCollector = PowerAndSMCCollector()
     private let processCollector = ProcessCollector()
-    private let aiCollector = AIUsageCollector()
     private let energyTracker: EnergyCostTracker
 
     private var cpuHistory = RingBuffer(capacity: 3600)
@@ -48,6 +47,8 @@ private final class TelemetryWorker: @unchecked Sendable {
         lastProcessTime = nil
         latestSnapshot.topCPUProcesses = []
         latestSnapshot.topMemoryProcesses = []
+        latestSnapshot.topCPUApps = []
+        latestSnapshot.topMemoryApps = []
         if !keepCPUSparkline {
             latestSnapshot.cpuHistory = []
         }
@@ -55,16 +56,15 @@ private final class TelemetryWorker: @unchecked Sendable {
         latestSnapshot.memoryHistory = []
         latestSnapshot.netDownHistory = []
         latestSnapshot.netUpHistory = []
+        latestSnapshot.history = []
         return latestSnapshot
     }
 
-    func refreshAIOnly(settings: AppSettings) -> SystemSnapshot {
-        autoreleasepool {
-            var snap = latestSnapshot
-            snap.aiUsage = aiCollector.sample(settings: settings, now: Date(), forceRefresh: true)
-            latestSnapshot = snap
-            return snap
-        }
+    /// Returns nil when nothing changed, so an idle AI refresh never redraws the UI.
+    func applyAIUsage(_ usage: AIUsageMetrics) -> SystemSnapshot? {
+        guard latestSnapshot.aiUsage != usage else { return nil }
+        latestSnapshot.aiUsage = usage
+        return latestSnapshot
     }
 
     func tick(settings: AppSettings, isUIVisible: Bool, forceAll: Bool) -> SystemSnapshot {
@@ -156,22 +156,13 @@ private final class TelemetryWorker: @unchecked Sendable {
         let shouldSampleProcs = isUIVisible || !settings.topProcessesOnlyWhenVisible
         if shouldSampleProcs {
             if forceAll || lastProcessTime == nil || now.timeIntervalSince(lastProcessTime!) >= procInterval {
-                let (topCPU, topMem) = processCollector.sample(limit: 8, now: now)
+                let (topCPU, topMem, apps) = processCollector.sample(limit: 8, now: now)
                 snap.topCPUProcesses = topCPU
                 snap.topMemoryProcesses = topMem
+                snap.topCPUApps = Array(apps.sorted { ($0.cpuPercent, $0.memoryBytes) > ($1.cpuPercent, $1.memoryBytes) }.prefix(8))
+                snap.topMemoryApps = Array(apps.sorted { $0.memoryBytes > $1.memoryBytes }.prefix(8))
                 lastProcessTime = now
             }
-        }
-
-        // 5. Optional Local-First AI Stats (Claude Code CLI, AGY CLI, Ollama Local)
-        if settings.aiTrackingEnabled {
-            if isUIVisible || forceAll {
-                snap.aiUsage = aiCollector.sample(settings: settings, now: now, forceRefresh: forceAll)
-            }
-        } else {
-            var disabled = AIUsageMetrics()
-            disabled.isEnabled = false
-            snap.aiUsage = disabled
         }
 
         // Export bounded sparkline arrays only when UI is visible (zero idle array copies!)
@@ -185,6 +176,10 @@ private final class TelemetryWorker: @unchecked Sendable {
                 snap.netUpHistory = netUpHistory.recent(maxSamples)
             }
         }
+
+            if isUIVisible {
+                snap.history.record(HistoryPoint(time: now, snapshot: snap))
+            }
 
             latestSnapshot = snap
             return snap
@@ -225,6 +220,7 @@ public final class TelemetryCoordinator: ObservableObject {
             persistSettings()
             rescheduleTimer()
             triggerImmediateRefresh()
+            refreshAIUsage()
         }
     }
 
@@ -234,6 +230,11 @@ public final class TelemetryCoordinator: ObservableObject {
     @Published public private(set) var isSettingsOrCustomizerOpen: Bool = false
 
     private let queue = DispatchQueue(label: "com.pulsebar.telemetry", qos: .utility)
+    /// AI stats read logs and run CLIs for seconds at a time, so they never share the telemetry queue.
+    private let aiQueue = DispatchQueue(label: "com.pulsebar.ai", qos: .utility)
+    private let aiCollector = AIUsageCollector()
+    private var isRefreshingAI = false
+    private var pendingAIRefresh: (force: Bool, forceQuota: Bool)?
     private let worker: TelemetryWorker
     private let storageRoot: URL?
     private var timerSource: DispatchSourceTimer?
@@ -258,6 +259,7 @@ public final class TelemetryCoordinator: ObservableObject {
 
         if autoStart {
             triggerImmediateRefresh()
+            refreshAIUsage(force: true) // The first full log read takes seconds, so do it before anyone opens the popover
             rescheduleTimer()
         }
     }
@@ -342,11 +344,42 @@ public final class TelemetryCoordinator: ObservableObject {
     }
 
     public func refreshAIUsageNow() {
+        refreshAIUsage(force: true, forceQuota: true)
+    }
+
+    /// Refreshes AI stats when they are due. Requests made during a refresh are merged into one follow-up.
+    private func refreshAIUsage(force: Bool = false, forceQuota: Bool = false) {
         guard !isSleeping else { return }
+        guard !isRefreshingAI else {
+            pendingAIRefresh = (force || pendingAIRefresh?.force == true, forceQuota || pendingAIRefresh?.forceQuota == true)
+            return
+        }
+        isRefreshingAI = true
         let currentSettings = settings
+        let fetchesQuota = isAnySurfaceVisible
+        let collector = aiCollector
+        aiQueue.async { [weak self] in
+            // Show token counts first: the quota CLI takes a few seconds
+            let usage = autoreleasepool { collector.sample(settings: currentSettings, forceRefresh: force) }
+            self?.publishAIUsage(usage)
+            if fetchesQuota, let updated = collector.refreshClaudeQuota(settings: currentSettings, force: forceQuota) {
+                self?.publishAIUsage(updated)
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isRefreshingAI = false
+                if let pending = self.pendingAIRefresh {
+                    self.pendingAIRefresh = nil
+                    self.refreshAIUsage(force: pending.force, forceQuota: pending.forceQuota)
+                }
+            }
+        }
+    }
+
+    private nonisolated func publishAIUsage(_ usage: AIUsageMetrics) {
         let w = worker
         queue.async { [weak self] in
-            let updated = w.refreshAIOnly(settings: currentSettings)
+            guard let updated = w.applyAIUsage(usage) else { return }
             Task { @MainActor [weak self] in
                 self?.snapshot = updated
             }
@@ -368,6 +401,7 @@ public final class TelemetryCoordinator: ObservableObject {
             }
         } else {
             triggerImmediateRefresh()
+            refreshAIUsage(force: true)
         }
         rescheduleTimer()
     }
@@ -419,10 +453,12 @@ public final class TelemetryCoordinator: ObservableObject {
         let timer = DispatchSource.makeTimerSource(queue: queue)
         let leeway = DispatchTimeInterval.milliseconds(Int(min(500, interval * 150))) // Allow macOS timer coalescing for lower power!
         timer.schedule(deadline: .now() + interval, repeating: interval, leeway: leeway)
-        timer.setEventHandler { [weak self] in
+        // @Sendable: the handler runs on the telemetry queue, not the main actor
+        timer.setEventHandler { @Sendable [weak self] in
             let updated = w.tick(settings: currentSettings, isUIVisible: visible, forceAll: false)
             Task { @MainActor [weak self] in
                 self?.snapshot = updated
+                if visible { self?.refreshAIUsage() }
             }
         }
         timer.resume()

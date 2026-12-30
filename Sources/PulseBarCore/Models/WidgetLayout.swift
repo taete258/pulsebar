@@ -19,9 +19,9 @@ public enum WidgetKind: String, Codable, CaseIterable, Sendable, Identifiable {
         case .memory: return "Memory"
         case .network: return "Network"
         case .disk: return "Disk"
-        case .power: return "Power & Thermals"
-        case .ai: return "AI Local Stats"
-        case .processes: return "Top Processes"
+        case .power: return "Battery and power"
+        case .ai: return "AI usage"
+        case .processes: return "Busiest apps"
         }
     }
 
@@ -58,6 +58,19 @@ public struct WidgetLayoutItem: Codable, Equatable, Sendable, Identifiable {
 public extension Array where Element == WidgetLayoutItem {
     static var defaultLayout: [WidgetLayoutItem] {
         WidgetKind.allCases.map { WidgetLayoutItem(kind: $0) }
+    }
+
+    /// Enabled sections as popover rows: a full-width section alone, or up to two half-width ones.
+    var packedRows: [[WidgetLayoutItem]] {
+        var rows = [[WidgetLayoutItem]]()
+        for item in self where item.isEnabled {
+            if item.columnSpan == 1, let last = rows.last, last.count == 1, last[0].columnSpan == 1 {
+                rows[rows.count - 1].append(item)
+            } else {
+                rows.append([item])
+            }
+        }
+        return rows
     }
 
     /// Ensures every WidgetKind exists exactly once and spans are strictly 1 or 2.

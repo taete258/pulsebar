@@ -4,48 +4,19 @@ import PulseBarCore
 public struct BentoOverviewView: View {
     @ObservedObject var coordinator: TelemetryCoordinator
     let onSelectModule: (PopoverModule) -> Void
-    let onOpenDashboard: () -> Void
-
-    private struct GridRow: Identifiable {
-        let id = UUID()
-        let items: [WidgetLayoutItem]
-    }
-
-    private var packedRows: [GridRow] {
-        let active = coordinator.settings.widgets.filter(\.isEnabled)
-        var rows = [GridRow]()
-        var pendingSingle: WidgetLayoutItem?
-
-        for item in active {
-            if item.columnSpan == 2 {
-                if let single = pendingSingle {
-                    rows.append(GridRow(items: [single]))
-                    pendingSingle = nil
-                }
-                rows.append(GridRow(items: [item]))
-            } else {
-                if let single = pendingSingle {
-                    rows.append(GridRow(items: [single, item]))
-                    pendingSingle = nil
-                } else {
-                    pendingSingle = item
-                }
-            }
-        }
-        if let single = pendingSingle {
-            rows.append(GridRow(items: [single]))
-        }
-        return rows
-    }
 
     public var body: some View {
         VStack(spacing: 8) {
-            ForEach(packedRows) { row in
-                HStack(alignment: .top, spacing: 8) {
-                    ForEach(row.items) { item in
+            ForEach(coordinator.settings.widgets.packedRows, id: \.first?.id) { row in
+                HStack(spacing: 8) {
+                    ForEach(row) { item in
+                        // CPU shows a bar per core, so it needs more room than the card beside it
+                        let narrowed = row.count == 2 && item.kind != .cpu && row.contains { $0.kind == .cpu }
                         widgetCard(for: item)
+                            .frame(width: narrowed ? 150 : nil)
                     }
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -53,189 +24,152 @@ public struct BentoOverviewView: View {
     @ViewBuilder
     private func widgetCard(for item: WidgetLayoutItem) -> some View {
         switch item.kind {
-        case .cpu:
-            cpuCard
-        case .gpu:
-            gpuCard
-        case .memory:
-            memoryCard
-        case .network:
-            networkCard
-        case .disk:
-            diskCard
-        case .power:
-            powerCard
-        case .ai:
-            aiCard
-        case .processes:
-            processesCard
+        case .cpu: cpuCard
+        case .gpu: gpuCard
+        case .memory: memoryCard
+        case .network: networkCard
+        case .disk: diskCard
+        case .power: powerCard
+        case .ai: aiCard
+        case .processes: appsCard
         }
     }
 
-    private func cardHeader(_ title: String, trailing: String, trailingColor: Color = PulseTheme.textSecondary) -> some View {
-        HStack(spacing: 4) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(PulseTheme.textPrimary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            Text(trailing)
-                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(trailingColor)
-                .lineLimit(1)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(PulseTheme.textMuted)
-        }
-    }
+    // MARK: - CPU and GPU
 
     private var cpuCard: some View {
         let cpu = coordinator.snapshot.cpu
-        let tempStr = coordinator.settings.temperatureUnit.format(cpu.temperatureC)
-        return PulseCard(action: { onSelectModule(.cpu) }) {
-            VStack(alignment: .leading, spacing: 8) {
-                cardHeader("CPU", trailing: tempStr)
-                HStack(spacing: 10) {
-                    RingGaugeView(percent: cpu.totalPercent, strokeColor: PulseTheme.accentBlue)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(String(format: "User %.0f%%", cpu.userPercent))
-                            .font(.system(size: 11.5))
-                            .monospacedDigit()
-                            .foregroundStyle(PulseTheme.textSecondary)
-                        Text(String(format: "Sys  %.0f%%", cpu.systemPercent))
-                            .font(.system(size: 11.5))
-                            .monospacedDigit()
-                            .foregroundStyle(PulseTheme.textSecondary)
-                    }
-                }
-                SparklineCanvas(
-                    values: coordinator.snapshot.cpuHistory,
-                    fixedMax: 100,
-                    primaryColor: PulseTheme.accentBlue
-                )
-                .frame(height: 22)
+        return card(.cpu) {
+            cardTitle("CPU", symbol: "cpu", color: PulseTheme.accentBlue, trailing: coordinator.settings.temperatureUnit.format(cpu.temperatureC))
+            HStack(spacing: 10) {
+                bigNumber("\(Int(cpu.totalPercent.rounded()))%")
+                SparklineCanvas(values: coordinator.snapshot.cpuHistory, primaryColor: PulseTheme.accentBlue)
+                    .frame(height: 36)
             }
+            CoreBarsView(cpu: cpu)
+            note(String(format: "User %.0f%%, system %.0f%%", cpu.userPercent, cpu.systemPercent))
         }
     }
 
     private var gpuCard: some View {
         let gpu = coordinator.snapshot.gpu
-        let tempStr = coordinator.settings.temperatureUnit.format(gpu.temperatureC)
-        return PulseCard(action: { onSelectModule(.gpu) }) {
-            VStack(alignment: .leading, spacing: 8) {
-                cardHeader("GPU", trailing: tempStr)
-                HStack(spacing: 10) {
-                    RingGaugeView(percent: gpu.utilizationPercent, strokeColor: PulseTheme.accentCyan)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(gpu.coreCount > 0 ? "\(gpu.coreCount)-c" : "Metal")
-                            .font(.system(size: 11.5))
-                            .monospacedDigit()
-                            .foregroundStyle(PulseTheme.textSecondary)
-                        Text(PulseTheme.formatShortBytes(gpu.inUseMemoryBytes))
-                            .font(.system(size: 11.5))
-                            .monospacedDigit()
-                            .foregroundStyle(PulseTheme.textSecondary)
-                    }
-                }
-                SparklineCanvas(
-                    values: coordinator.snapshot.gpuHistory,
-                    fixedMax: 100,
-                    primaryColor: PulseTheme.accentCyan
-                )
-                .frame(height: 22)
-            }
+        let memory = PulseTheme.formatMemory(gpu.inUseMemoryBytes)
+        return card(.gpu) {
+            cardTitle("GPU", symbol: "display", color: PulseTheme.accentCyan, trailing: coordinator.settings.temperatureUnit.format(gpu.temperatureC))
+            bigNumber("\(Int(gpu.utilizationPercent.rounded()))%")
+            Spacer(minLength: 0)
+            SparklineCanvas(values: coordinator.snapshot.gpuHistory, primaryColor: PulseTheme.accentCyan)
+                .frame(height: 36)
+            note(gpu.coreCount > 0 ? "\(gpu.coreCount) cores, \(memory)" : memory)
         }
     }
+
+    // MARK: - Memory
 
     private var memoryCard: some View {
         let mem = coordinator.snapshot.memory
         let total = max(1, Double(mem.totalBytes))
-        let activeFrac = CGFloat(min(1, Double(mem.activeBytes) / total))
-        let wiredFrac = CGFloat(min(1, Double(mem.wiredBytes) / total))
-        let compFrac = CGFloat(min(1, Double(mem.compressedBytes) / total))
-        let pressureColor: Color = {
-            switch mem.pressureLevel {
-            case .normal: return PulseTheme.accentGreen
-            case .warning: return PulseTheme.accentAmber
-            case .critical: return PulseTheme.accentRed
+        let parts: [(name: String, bytes: UInt64, color: Color)] = [
+            ("Active", mem.activeBytes, PulseTheme.accentPurple),
+            ("Wired", mem.wiredBytes, PulseTheme.accentPink),
+            ("Compressed", mem.compressedBytes, PulseTheme.accentIndigo)
+        ]
+        return card(.memory) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                cardTitle("Memory", symbol: "memorychip", color: PulseTheme.accentPurple)
+                Text(PulseTheme.formatGB(mem.usedBytes).replacingOccurrences(of: " GB", with: ""))
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(alertColor(.memory))
+                note("of \(PulseTheme.formatGB(mem.totalBytes, decimals: 0))")
             }
-        }()
+            .monospacedDigit()
 
-        return PulseCard(action: { onSelectModule(.memory) }) {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 6) {
-                    Text("Memory")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(PulseTheme.textPrimary)
-                    StatusPill(mem.pressureLevel.rawValue, color: pressureColor, showDot: false)
-                    Spacer(minLength: 4)
-                    Text("\(PulseTheme.formatShortBytes(mem.usedBytes)) / \(PulseTheme.formatGB(mem.totalBytes, decimals: 0))")
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(PulseTheme.textPrimary)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(PulseTheme.textMuted)
-                }
-
-                GeometryReader { geo in
-                    HStack(spacing: 1.5) {
-                        Rectangle().fill(PulseTheme.accentBlue).frame(width: max(0, geo.size.width * activeFrac))
-                        Rectangle().fill(PulseTheme.accentAmber).frame(width: max(0, geo.size.width * wiredFrac))
-                        Rectangle().fill(PulseTheme.accentPurple).frame(width: max(0, geo.size.width * compFrac))
-                        Spacer(minLength: 0)
+            GeometryReader { geo in
+                HStack(spacing: 2) {
+                    ForEach(parts, id: \.name) { part in
+                        part.color.frame(width: geo.size.width * min(1, Double(part.bytes) / total))
                     }
                 }
-                .frame(height: 8)
-                .background(Capsule().fill(PulseTheme.surfaceHighest))
-                .clipShape(Capsule())
+            }
+            .frame(height: 18)
+            .background(PulseTheme.surfaceHighest)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
 
-                HStack(spacing: 10) {
-                    legendDot("Active \(PulseTheme.formatShortBytes(mem.activeBytes))", color: PulseTheme.accentBlue)
-                    legendDot("Wired \(PulseTheme.formatShortBytes(mem.wiredBytes))", color: PulseTheme.accentAmber)
-                    legendDot("Comp \(PulseTheme.formatShortBytes(mem.compressedBytes))", color: PulseTheme.accentPurple)
+            HStack(spacing: 4) {
+                ForEach(parts, id: \.name) { part in
+                    RoundedRectangle(cornerRadius: 2).fill(part.color).frame(width: 8, height: 8)
+                    note("\(part.name) \(PulseTheme.formatGB(part.bytes))", size: 11)
                     Spacer(minLength: 0)
-                    Text("Swap \(PulseTheme.formatShortBytes(mem.swapUsedBytes))")
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                        .foregroundStyle(PulseTheme.textSecondary)
                 }
+                note("Swap \(PulseTheme.formatGB(mem.swapUsedBytes))", size: 11)
             }
         }
     }
 
+    // MARK: - Network
+
     private var networkCard: some View {
         let net = coordinator.snapshot.network
         let unit = coordinator.settings.throughputUnit
-        return PulseCard(action: { onSelectModule(.network) }) {
-            VStack(alignment: .leading, spacing: 6) {
-                cardHeader("Network · \(net.ssidOrType)", trailing: net.localIPv4)
-                HStack(spacing: 12) {
-                    Text("↓ \(unit.format(bytesPerSec: net.downloadBytesPerSec))")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(PulseTheme.accentCyan)
-                    Text("↑ \(unit.format(bytesPerSec: net.uploadBytesPerSec))")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(PulseTheme.accentGreen)
-                    Spacer(minLength: 4)
-                    if net.rssiDBm != 0 {
-                        Text("RSSI \(net.rssiDBm) dBm")
-                            .font(.system(size: 11))
-                            .monospacedDigit()
-                            .foregroundStyle(PulseTheme.textSecondary)
-                    }
+        return card(.network) {
+            cardTitle(
+                net.ssidOrType, symbol: "wifi", color: PulseTheme.accentGreen,
+                trailing: net.rssiDBm != 0 ? "\(net.localIPv4), signal \(net.rssiDBm) dBm" : net.localIPv4
+            )
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 1) {
+                    speed("↓", unit.format(bytesPerSec: net.downloadBytesPerSec), color: PulseTheme.accentCyan)
+                    speed("↑", unit.format(bytesPerSec: net.uploadBytesPerSec), color: PulseTheme.accentGreen)
                 }
-                SparklineCanvas(
-                    values: coordinator.snapshot.netDownHistory,
-                    secondaryValues: coordinator.snapshot.netUpHistory,
-                    fixedMax: nil,
-                    primaryColor: PulseTheme.accentCyan,
-                    secondaryColor: PulseTheme.accentGreen
+                .frame(width: 112, alignment: .leading)
+                MirroredAreaCanvas(
+                    up: coordinator.snapshot.netDownHistory, down: coordinator.snapshot.netUpHistory,
+                    upColor: PulseTheme.accentCyan, downColor: PulseTheme.accentGreen
                 )
-                .frame(height: 24)
+                .frame(height: 40)
+            }
+        }
+    }
+
+    private func speed(_ arrow: String, _ value: String, color: Color) -> some View {
+        HStack(spacing: 4) {
+            Text(arrow).foregroundStyle(color)
+            Text(value).foregroundStyle(PulseTheme.textPrimary)
+        }
+        .font(.system(size: 15, weight: .semibold))
+        .monospacedDigit()
+        .lineLimit(1)
+    }
+
+    // MARK: - Power and disk
+
+    private var powerCard: some View {
+        let p = coordinator.snapshot.power
+        let cost = coordinator.snapshot.electricityCost
+        let isLow = coordinator.snapshot.healthAlerts.contains(.battery)
+        let color = isLow ? PulseTheme.accentRed : PulseTheme.accentGreen
+        let watts = String(format: "%.1f W", p.currentUseWatts)
+        let status = p.isCharging ? "Charging, \(PulseTheme.formatChargeWatts(p.currentChargeWatts))" : (p.isExternalPowerConnected ? "Plugged in" : "On battery")
+        return card(.power) {
+            cardTitle(p.hasBattery ? "Battery" : "Power", symbol: "bolt", color: color)
+            if p.hasBattery {
+                HStack(spacing: 10) {
+                    GeometryReader { geo in
+                        RoundedRectangle(cornerRadius: 3).fill(color)
+                            .frame(width: geo.size.width * Double(p.batteryPercent) / 100)
+                    }
+                    .padding(5)
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(PulseTheme.textMuted, lineWidth: 2))
+                    .frame(width: 58, height: 28)
+                    bigNumber("\(p.batteryPercent)%", size: 24, color: isLow ? color : PulseTheme.textPrimary)
+                }
+                note(status)
+            } else {
+                bigNumber(watts, size: 24)
+            }
+            note([p.hasBattery ? "Using \(watts)" : nil, p.fanLeftRPM > 0 ? "fan \(p.fanLeftRPM.formatted()) rpm" : nil].compactMap { $0 }.joined(separator: ", "))
+            if cost.isEnabled {
+                note("\(PulseTheme.formatMoney(cost.todayCost, symbol: cost.currencySymbol)) today")
             }
         }
     }
@@ -243,144 +177,67 @@ public struct BentoOverviewView: View {
     private var diskCard: some View {
         let disk = coordinator.snapshot.disk
         let unit = coordinator.settings.throughputUnit
-        return PulseCard(action: { onSelectModule(.disk) }) {
-            VStack(alignment: .leading, spacing: 7) {
-                cardHeader("Disk", trailing: "\(Int(disk.usedPercent.rounded()))%")
-                Text("SSD \(PulseTheme.formatShortBytes(disk.usedBytes)) / \(PulseTheme.formatGB(disk.totalBytes, decimals: 0))")
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(PulseTheme.textPrimary)
-                progressBar(percent: disk.usedPercent, color: PulseTheme.accentBlue)
-                Text("R \(unit.format(bytesPerSec: disk.readBytesPerSec)) · W \(unit.format(bytesPerSec: disk.writeBytesPerSec))")
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(PulseTheme.textSecondary)
-                    .lineLimit(1)
+        return card(.disk) {
+            cardTitle("Disk", symbol: "internaldrive", color: PulseTheme.textMuted)
+            HStack(spacing: 10) {
+                Circle()
+                    .stroke(PulseTheme.surfaceHighest, lineWidth: 6)
+                    .overlay(
+                        Circle()
+                            .trim(from: 0, to: disk.usedPercent / 100)
+                            .stroke(alertColor(.disk), lineWidth: 6)
+                            .rotationEffect(.degrees(-90))
+                    )
+                    .padding(3)
+                    .frame(width: 36, height: 36)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\(PulseTheme.formatGB(disk.availableBytes, decimals: 0)) free")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(alertColor(.disk))
+                    note("of \(PulseTheme.formatGB(disk.totalBytes, decimals: 0)), \(Int(disk.usedPercent.rounded()))% used")
+                }
+                .monospacedDigit()
             }
+            note("Read \(unit.format(bytesPerSec: disk.readBytesPerSec))")
+            note("Write \(unit.format(bytesPerSec: disk.writeBytesPerSec))")
         }
     }
 
-    private var powerCard: some View {
-        let p = coordinator.snapshot.power
-        let cost = coordinator.snapshot.electricityCost
-        let statusStr = p.hasBattery
-            ? "\(p.batteryPercent)% \(p.isCharging ? "Chg" : (p.isExternalPowerConnected ? "AC" : "Bat"))"
-            : "AC Power"
-        let chargeColor = p.currentChargeWatts >= 0 ? PulseTheme.accentGreen : PulseTheme.accentAmber
-
-        return PulseCard(action: { onSelectModule(.power) }) {
-            VStack(alignment: .leading, spacing: 7) {
-                cardHeader("Power", trailing: statusStr, trailingColor: PulseTheme.accentGreen)
-                progressBar(percent: Double(p.batteryPercent), color: PulseTheme.accentGreen)
-                HStack {
-                    Text(String(format: "Use %.1fW", p.currentUseWatts))
-                        .foregroundStyle(PulseTheme.textPrimary)
-                    Spacer(minLength: 4)
-                    Text("Chg \(PulseTheme.formatShortChargeWatts(p.currentChargeWatts))")
-                        .foregroundStyle(chargeColor)
-                }
-                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                .monospacedDigit()
-
-                HStack {
-                    if cost.isEnabled {
-                        Text("\(PulseTheme.formatMoney(cost.todayCost, symbol: cost.currencySymbol)) today")
-                    } else if p.hasBattery {
-                        Text("Health \(p.batteryHealthPercent)%")
-                    } else {
-                        Text("Thermal \(p.thermalStateLabel)")
-                    }
-                    Spacer(minLength: 4)
-                    Text(p.fanLeftRPM > 0 ? "\(p.fanLeftRPM) RPM" : "Fan Idle")
-                }
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(PulseTheme.textSecondary)
-                .lineLimit(1)
-            }
-        }
-    }
+    // MARK: - AI usage
 
     private var aiCard: some View {
         let ai = coordinator.snapshot.aiUsage
-        let settings = coordinator.settings
-
-        return PulseCard(action: { onSelectModule(.ai) }) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Text("AI Local Stats")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(PulseTheme.textPrimary)
-                    StatusPill(
-                        ai.isEnabled ? "Local" : "Opt-in Off",
-                        color: ai.isEnabled ? PulseTheme.accentPurple : PulseTheme.textMuted,
-                        showDot: ai.isEnabled
-                    )
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(PulseTheme.textMuted)
-                }
-
-                if !ai.isEnabled {
-                    HStack(spacing: 6) {
-                        AIProviderLogo(.claude, size: 18)
-                        AIProviderLogo(.agy, size: 18)
-                        AIProviderLogo(.ollama, size: 18)
-                        Text("Enable in Settings → AI Providers")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(PulseTheme.textSecondary)
-                            .lineLimit(1)
+        let s = coordinator.settings
+        let count = [s.aiClaudeCodeEnabled, s.aiAGYCLIEnabled, s.aiOllamaEnabled].filter { $0 }.count
+        return card(.ai) {
+            if !ai.isEnabled || count == 0 {
+                cardTitle("AI usage", symbol: "asterisk", color: PulseTheme.accentClay)
+                note("Turn it on in Settings, AI Providers")
+            } else if count == 1 && s.aiClaudeCodeEnabled {
+                cardTitle("Claude Code", symbol: "asterisk", color: PulseTheme.accentClay, trailing: claudeStatus(ai.claude))
+                quotas(ai.claude.isLiveQuota ? (ai.claude.fiveHourWindow, ai.claude.weeklyWindow) : nil, color: PulseTheme.accentClay)
+            } else if count == 1 && s.aiAGYCLIEnabled {
+                cardTitle("AGY", symbol: "asterisk", color: PulseTheme.accentCyan, trailing: agyStatus(ai.agy))
+                quotas(ai.agy.isAvailable ? (ai.agy.fiveHourWindow, ai.agy.weeklyWindow) : nil, color: PulseTheme.accentCyan)
+            } else {
+                cardTitle("AI usage", symbol: "asterisk", color: PulseTheme.accentClay, trailing: "Quota left")
+                if s.aiClaudeCodeEnabled {
+                    aiRow("Claude Code", claudeStatus(ai.claude), color: PulseTheme.accentClay) {
+                        quotas(ai.claude.isLiveQuota ? (ai.claude.fiveHourWindow, ai.claude.weeklyWindow) : nil, color: PulseTheme.accentClay, compact: true)
                     }
-                } else {
-                    VStack(spacing: 7) {
-                        if settings.aiClaudeCodeEnabled {
-                            aiProviderOverviewRow(
-                                kind: .claude,
-                                name: "Claude Code CLI",
-                                statusText: ai.claude.isAvailable ? "\(ai.claude.sessionsToday) sess" : "Not Found",
-                                statusColor: ai.claude.isAvailable ? Color(red: 0.92, green: 0.56, blue: 0.40) : PulseTheme.textMuted,
-                                isActive: ai.claude.isAvailable,
-                                fiveHour: ai.claude.fiveHourWindow,
-                                weekly: ai.claude.weeklyWindow,
-                                barTint: Color(red: 0.90, green: 0.50, blue: 0.34)
-                            )
-                        }
-
-                        if settings.aiAGYCLIEnabled {
-                            aiProviderOverviewRow(
-                                kind: .agy,
-                                name: "AGY CLI",
-                                statusText: ai.agy.isLiveQuota ? "Live CLI" : (ai.agy.isAvailable ? "\(ai.agy.activeTodayCount) today" : "Not Found"),
-                                statusColor: ai.agy.isLiveQuota ? PulseTheme.accentGreen : (ai.agy.isAvailable ? PulseTheme.accentBlue : PulseTheme.textMuted),
-                                isActive: ai.agy.isAvailable,
-                                fiveHour: ai.agy.fiveHourWindow,
-                                weekly: ai.agy.weeklyWindow,
-                                barTint: PulseTheme.accentBlue
-                            )
-                        }
-
-                        if settings.aiOllamaEnabled {
-                            HStack(spacing: 8) {
-                                AIProviderLogo(.ollama, size: 20)
-                                Text("Ollama Local")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(PulseTheme.textPrimary)
-                                Spacer()
-                                if ai.ollama.isReachable && !ai.ollama.loadedModels.isEmpty {
-                                    Text("VRAM \(PulseTheme.formatShortBytes(ai.ollama.totalVRAMBytes))")
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundStyle(PulseTheme.textSecondary)
-                                }
-                                StatusPill(
-                                    ai.ollama.isReachable ? ai.ollama.statusNote : "Offline",
-                                    color: ai.ollama.isReachable ? PulseTheme.accentGreen : PulseTheme.textMuted,
-                                    showDot: ai.ollama.isReachable
-                                )
+                }
+                if s.aiAGYCLIEnabled {
+                    aiRow("AGY", agyStatus(ai.agy), color: PulseTheme.accentCyan) {
+                        quotas(ai.agy.isAvailable ? (ai.agy.fiveHourWindow, ai.agy.weeklyWindow) : nil, color: PulseTheme.accentCyan, compact: true)
+                    }
+                }
+                if s.aiOllamaEnabled {
+                    aiRow("Ollama", "No quota", color: PulseTheme.accentGreen) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(ollamaStatus(ai.ollama)).font(.system(size: 13)).foregroundStyle(PulseTheme.textPrimary)
+                            if !ai.ollama.loadedModels.isEmpty {
+                                note("Using \(PulseTheme.formatGB(ai.ollama.totalVRAMBytes)) of memory")
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(PulseTheme.surfaceLow))
                         }
                     }
                 }
@@ -388,90 +245,158 @@ public struct BentoOverviewView: View {
         }
     }
 
-    private func aiProviderOverviewRow(
-        kind: AIProviderKind,
-        name: String,
-        statusText: String,
-        statusColor: Color,
-        isActive: Bool,
-        fiveHour: QuotaWindowStats,
-        weekly: QuotaWindowStats,
-        barTint: Color
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 7) {
-                AIProviderLogo(kind, size: 20)
-                Text(name)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(PulseTheme.textPrimary)
-                Spacer()
-                StatusPill(statusText, color: statusColor, showDot: isActive)
-            }
-
-            HStack(alignment: .top, spacing: 10) {
-                QuotaLimitBarView(title: "5h Limit", window: fiveHour, tint: barTint, compact: true)
-                QuotaLimitBarView(title: "Week Limit", window: weekly, tint: barTint.opacity(0.85), compact: true)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(PulseTheme.surfaceLow))
+    private func claudeStatus(_ c: ClaudeCodeStats) -> String {
+        c.isAvailable ? "\(c.sessionsToday) sessions today" : "Not found"
     }
 
-    private var processesCard: some View {
-        let procs = Array(coordinator.snapshot.topCPUProcesses.prefix(3))
-        return PulseCard(action: { onSelectModule(.cpu) }) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Top Processes")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(PulseTheme.textPrimary)
-                    Spacer()
-                    Button(action: onOpenDashboard) {
-                        Text("See all →")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(PulseTheme.accentBlue)
+    private func agyStatus(_ a: AGYCLIStats) -> String {
+        a.isAvailable ? "\(a.activeTodayCount) sessions today" : "Not found"
+    }
+
+    private func ollamaStatus(_ o: OllamaLocalStats) -> String {
+        guard o.isReachable else { return "Not running" }
+        switch o.loadedModels.count {
+        case 0: return "No model running"
+        case 1: return "1 model running"
+        default: return "\(o.loadedModels.count) models running"
+        }
+    }
+
+    private func aiRow<Content: View>(_ name: String, _ status: String, color: Color, @ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 9) {
+            Rectangle().fill(PulseTheme.border).frame(height: 1)
+            HStack(alignment: .top, spacing: 14) {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Circle().fill(color).frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(PulseTheme.textPrimary)
+                        Text(status).font(.system(size: 11)).foregroundStyle(PulseTheme.textMuted)
                     }
-                    .buttonStyle(.plain)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(PulseTheme.textMuted)
+                    .lineLimit(1)
                 }
-                if procs.isEmpty {
-                    Text("Sampling active processes…")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(PulseTheme.textSecondary)
-                        .padding(.vertical, 4)
-                } else {
-                    ForEach(procs) { proc in
-                        ProcessIconRow(
-                            entry: proc,
-                            trailingText: String(format: "%.1f%% / %@", proc.cpuPercent, PulseTheme.formatShortBytes(proc.memoryBytes))
-                        )
-                    }
-                }
+                .frame(width: 118, alignment: .leading)
+                content().frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+        .padding(.top, 3)
+    }
+
+    @ViewBuilder
+    private func quotas(_ windows: (fiveHour: QuotaWindowStats, weekly: QuotaWindowStats)?, color: Color, compact: Bool = false) -> some View {
+        if let windows {
+            HStack(spacing: compact ? 14 : 20) {
+                quota("5 hours", windows.fiveHour, color: color, compact: compact)
+                quota("Week", windows.weekly, color: color, compact: compact)
+            }
+        } else {
+            note("Quota unavailable")
         }
     }
 
-    private func progressBar(percent: Double, color: Color) -> some View {
-        GeometryReader { geo in
-            let w = geo.size.width * CGFloat(min(100, max(0, percent)) / 100.0)
-            ZStack(alignment: .leading) {
-                Capsule().fill(PulseTheme.surfaceHighest)
-                Capsule().fill(color).frame(width: w)
+    private func quota(_ name: String, _ window: QuotaWindowStats, color: Color, compact: Bool) -> some View {
+        let left = window.remainingPercent
+        let isLow = left <= Double(coordinator.settings.aiAlertThresholdPercent)
+        let percent = "\(Int(left.rounded()))%"
+        return VStack(alignment: .leading, spacing: compact ? 3 : 4) {
+            HStack(alignment: .firstTextBaseline) {
+                note(name)
+                Spacer(minLength: 2)
+                Text(compact ? percent : "\(percent) left")
+                    .font(.system(size: compact ? 12 : 15, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(isLow ? PulseTheme.accentRed : PulseTheme.textPrimary)
             }
-        }
-        .frame(height: 6)
-    }
-
-    private func legendDot(_ label: String, color: Color) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(label)
-                .font(.system(size: 11))
+            LevelBar(fraction: left / 100, color: isLow ? PulseTheme.accentRed : color, height: compact ? 6 : 10)
+            Text(window.resetAt == nil ? " " : "Resets \(AIResetFormatter.format(window.resetAt))")
+                .font(.system(size: compact ? 11 : 12))
                 .monospacedDigit()
-                .foregroundStyle(PulseTheme.textSecondary)
+                .foregroundStyle(PulseTheme.textMuted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
+    }
+
+    // MARK: - Apps
+
+    private var appsCard: some View {
+        let isMemoryLow = coordinator.snapshot.healthAlerts.contains(.memory)
+        let apps = (isMemoryLow ? coordinator.snapshot.topMemoryApps : coordinator.snapshot.topCPUApps).prefix(3)
+        // Bars compare the listed apps; the floor keeps near-idle apps from looking busy
+        let scale = max(25, apps.map(\.cpuPercent).max() ?? 0)
+        return Button { onSelectModule(isMemoryLow ? .memory : .cpu) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                cardTitle(isMemoryLow ? "Apps using the most memory" : "Busiest apps", symbol: "chart.bar", color: PulseTheme.textMuted, trailing: "CPU and memory")
+                if apps.isEmpty {
+                    note("Checking apps…")
+                }
+                ForEach(apps) { app in
+                    HStack(spacing: 8) {
+                        Image(nsImage: AppIconCache.shared.icon(for: app)).resizable().frame(width: 16, height: 16)
+                        Text(app.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        LevelBar(fraction: app.cpuPercent / scale, color: PulseTheme.accentBlue).frame(width: 80)
+                        Text(String(format: "%.1f%%", app.cpuPercent)).frame(width: 52, alignment: .trailing)
+                        Text(PulseTheme.formatMemory(app.memoryBytes))
+                            .foregroundStyle(isMemoryLow && app == apps.first ? PulseTheme.accentRed : PulseTheme.textPrimary)
+                            .frame(width: 58, alignment: .trailing)
+                    }
+                    .font(.system(size: 13))
+                    .monospacedDigit()
+                    .foregroundStyle(PulseTheme.textPrimary)
+                    .frame(height: 20)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Shared pieces
+
+    private func card<Content: View>(_ module: PopoverModule, @ViewBuilder content: () -> Content) -> some View {
+        PulseCard(action: { onSelectModule(module) }, fillsHeight: true) {
+            VStack(alignment: .leading, spacing: 6, content: content)
+        }
+    }
+
+    private func cardTitle(_ title: String, symbol: String, color: Color, trailing: String = "") -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(color)
+                .frame(width: 16)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(PulseTheme.textPrimary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if !trailing.isEmpty {
+                note(trailing).layoutPriority(1)
+            }
+        }
+    }
+
+    private func bigNumber(_ text: String, size: CGFloat = 34, color: Color = PulseTheme.textPrimary) -> some View {
+        Text(text)
+            .font(.system(size: size, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    private func note(_ text: String, size: CGFloat = 12) -> some View {
+        Text(text)
+            .font(.system(size: size))
+            .monospacedDigit()
+            .foregroundStyle(PulseTheme.textMuted)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+    }
+
+    private func alertColor(_ alert: HealthAlert) -> Color {
+        coordinator.snapshot.healthAlerts.contains(alert) ? PulseTheme.accentRed : PulseTheme.textPrimary
     }
 }

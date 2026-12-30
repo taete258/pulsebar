@@ -237,9 +237,9 @@ pb_smc_snapshot_t pb_read_smc_snapshot(void) {
 
     snap.has_smc = true;
 
-    // Apple Silicon (M1/M2/M3/M4) + Intel fallback sensor keys
+    // Apple Silicon + Intel fallback sensor keys (Tg1b/Tg0c: M6)
     static const char *const cpu_keys[] = {"Tp09", "Tp0T", "Tp01", "Tp05", "Tc0p", "TC0P", "TC0D"};
-    static const char *const gpu_keys[] = {"Tg05", "Tg0D", "Tg0f", "Tg0j", "TG0P", "TG0D"};
+    static const char *const gpu_keys[] = {"Tg05", "Tg0D", "Tg0f", "Tg0j", "Tg1b", "Tg0c", "TG0P", "TG0D"};
     static const char *const ssd_keys[] = {"TH0x", "TH0a", "TH0b", "TH0A", "TH00"};
 
     snap.cpu_temp_c = pb_first_valid_temp(conn, cpu_keys, sizeof(cpu_keys) / sizeof(cpu_keys[0]));

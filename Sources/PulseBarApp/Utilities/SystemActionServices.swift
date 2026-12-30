@@ -2,7 +2,6 @@ import AppKit
 import Carbon.HIToolbox
 import CoreWLAN
 import CoreLocation
-import EventKit
 import Security
 import ApplicationServices
 import ServiceManagement
@@ -250,148 +249,6 @@ enum WiFiControlService {
 
     static func openNetworkSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.wifi-settings-extension") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-}
-
-// MARK: - Calendar Service (EventKit, Read-Only, Local Only)
-
-struct CalendarEventSummary: Identifiable, Equatable, Sendable {
-    let id: String
-    let title: String
-    let startTime: Date
-    let endTime: Date
-    let isAllDay: Bool
-    let colorHex: UInt32
-}
-
-@MainActor
-enum CalendarService {
-    private static let store = EKEventStore()
-
-    static func isAuthorized() -> Bool {
-        let status = EKEventStore.authorizationStatus(for: .event)
-        if #available(macOS 14.0, *) {
-            return status == .fullAccess
-        } else {
-            return status == .authorized
-        }
-    }
-
-    static func authorizationStatusLabel() -> String {
-        let status = EKEventStore.authorizationStatus(for: .event)
-        if #available(macOS 14.0, *) {
-            switch status {
-            case .fullAccess: return "Allowed"
-            case .writeOnly: return "Write Only"
-            case .denied: return "Denied"
-            case .restricted: return "Restricted"
-            case .notDetermined: return "Not Set"
-            @unknown default: return "Unknown"
-            }
-        } else {
-            return status == .authorized ? "Allowed" : "Not Set"
-        }
-    }
-
-    static func requestAccess(completion: @escaping @Sendable (Bool) -> Void) {
-        if #available(macOS 14.0, *) {
-            store.requestFullAccessToEvents { granted, _ in
-                completion(granted)
-            }
-        } else {
-            store.requestAccess(to: .event) { granted, _ in
-                completion(granted)
-            }
-        }
-    }
-
-    static func fetchEvents(for day: Date = Date()) -> [CalendarEventSummary] {
-        guard isAuthorized() else { return [] }
-        let cal = Calendar.current
-        let start = cal.startOfDay(for: day)
-        guard let end = cal.date(byAdding: .day, value: 1, to: start) else { return [] }
-        let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
-        let events = store.events(matching: predicate)
-            .sorted { $0.startDate < $1.startDate }
-            .prefix(6)
-
-        return events.map { ev in
-            let title = StringSanitizer.sanitize(ev.title ?? "Untitled", maxLength: 60, fallback: "Event")
-            var hex: UInt32 = 0x3B82F6
-            if let cgColor = ev.calendar?.cgColor,
-               let nsColor = NSColor(cgColor: cgColor)?.usingColorSpace(.sRGB) {
-                let r = UInt32((nsColor.redComponent * 255).rounded())
-                let g = UInt32((nsColor.greenComponent * 255).rounded())
-                let b = UInt32((nsColor.blueComponent * 255).rounded())
-                hex = (r << 16) | (g << 8) | b
-            }
-            return CalendarEventSummary(
-                id: ev.eventIdentifier ?? UUID().uuidString,
-                title: title,
-                startTime: ev.startDate,
-                endTime: ev.endDate,
-                isAllDay: ev.isAllDay,
-                colorHex: hex
-            )
-        }
-    }
-
-    static func openCalendarApp() {
-        let calURL = URL(fileURLWithPath: "/System/Applications/Calendar.app")
-        NSWorkspace.shared.openApplication(at: calURL, configuration: NSWorkspace.OpenConfiguration())
-    }
-}
-
-// MARK: - Notification Center Trigger (Opens Real macOS Notification Center)
-
-@MainActor
-enum NotificationCenterService {
-    static func isAccessibilityTrusted() -> Bool {
-        AXIsProcessTrusted()
-    }
-
-    static func promptAccessibilityPermission() {
-        let key = "AXTrustedCheckOptionPrompt" as CFString
-        let options: [CFString: Bool] = [key: true]
-        _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
-    }
-
-    /// Triggers the native macOS Notification Center by clicking the ControlCenter Clock item.
-    /// Returns true if triggered; false if Accessibility permission is not yet granted.
-    static func openNativeNotificationCenter() -> Bool {
-        guard isAccessibilityTrusted() else { return false }
-
-        let scriptSource = """
-        tell application "System Events"
-            tell process "ControlCenter"
-                try
-                    click (first menu bar item of menu bar 1 whose description is "Clock")
-                on error
-                    try
-                        click (first menu bar item of menu bar 1 whose description is "Date")
-                    on error
-                        try
-                            click (first menu bar item of menu bar 1 whose description is "นาฬิกา")
-                        on error
-                            click (first menu bar item of menu bar 1 whose description contains "Clock" or description contains "Date" or description contains "Time")
-                        end try
-                    end try
-                end try
-            end tell
-        end tell
-        """
-        var errInfo: NSDictionary?
-        if let script = NSAppleScript(source: scriptSource) {
-            script.executeAndReturnError(&errInfo)
-            return errInfo == nil
-        }
-        return false
-    }
-
-    static func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
     }
@@ -786,9 +643,7 @@ enum LaunchAtLoginService {
 final class PermissionManager: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate {
     static let shared = PermissionManager()
 
-    @Published private(set) var calendarAuthorized: Bool = false
     @Published private(set) var locationAuthorized: Bool = false
-    @Published private(set) var accessibilityTrusted: Bool = false
     @Published private(set) var launchAtLoginEnabled: Bool = false
 
     private let locationManager = CLLocationManager()
@@ -800,27 +655,9 @@ final class PermissionManager: NSObject, ObservableObject, @preconcurrency CLLoc
     }
 
     func refreshStatuses() {
-        calendarAuthorized = CalendarService.isAuthorized()
         let locStatus = locationManager.authorizationStatus
         locationAuthorized = (locStatus == .authorizedAlways || locStatus == .authorized)
-        accessibilityTrusted = NotificationCenterService.isAccessibilityTrusted()
         launchAtLoginEnabled = LaunchAtLoginService.isEnabled()
-    }
-
-    func requestCalendarAccess() {
-        let status = EKEventStore.authorizationStatus(for: .event)
-        if status == .denied || status == .restricted {
-            openCalendarsSettings()
-            return
-        }
-        CalendarService.requestAccess { [weak self] granted in
-            Task { @MainActor in
-                self?.refreshStatuses()
-                if !granted {
-                    self?.openCalendarsSettings()
-                }
-            }
-        }
     }
 
     func requestLocationAccess() {
@@ -830,37 +667,12 @@ final class PermissionManager: NSObject, ObservableObject, @preconcurrency CLLoc
             return
         }
         locationManager.requestWhenInUseAuthorization()
-        // Fallback: ad-hoc CLI/LSUIElement bundles on macOS sometimes suppress the native prompt
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            self?.refreshStatuses()
-            if self?.locationAuthorized == false {
-                self?.openLocationSettings()
-            }
-        }
-    }
-
-    func requestAccessibilityAccess() {
-        NotificationCenterService.promptAccessibilityPermission()
-        NotificationCenterService.openAccessibilitySettings()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            self?.refreshStatuses()
-        }
-    }
-
-    func openCalendarsSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
-            NSWorkspace.shared.open(url)
-        }
     }
 
     func openLocationSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
             NSWorkspace.shared.open(url)
         }
-    }
-
-    func openAccessibilitySettings() {
-        NotificationCenterService.openAccessibilitySettings()
     }
 
     func toggleLaunchAtLogin(_ enabled: Bool) {
