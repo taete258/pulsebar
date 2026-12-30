@@ -523,7 +523,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         }
         let win = makeManagedWindow(
             title: "PulseBar Dashboard",
-            size: NSSize(width: 1080, height: 700),
+            size: NSSize(width: 1080, height: 780),
             rootView: FullDashboardView(coordinator: coordinator)
         )
         dashboardWindow = win
@@ -603,10 +603,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             defer: false
         )
         win.title = title
-        win.appearance = NSAppearance(named: .darkAqua)
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.contentViewController = NSHostingController(rootView: rootView)
+        win.setContentSize(size) // The hosting controller shrinks the window to its minimum
         win.center()
         return win
     }

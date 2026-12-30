@@ -56,6 +56,7 @@ private final class TelemetryWorker: @unchecked Sendable {
         latestSnapshot.memoryHistory = []
         latestSnapshot.netDownHistory = []
         latestSnapshot.netUpHistory = []
+        latestSnapshot.history = []
         return latestSnapshot
     }
 
@@ -175,6 +176,10 @@ private final class TelemetryWorker: @unchecked Sendable {
                 snap.netUpHistory = netUpHistory.recent(maxSamples)
             }
         }
+
+            if isUIVisible {
+                snap.history.record(HistoryPoint(time: now, snapshot: snap))
+            }
 
             latestSnapshot = snap
             return snap

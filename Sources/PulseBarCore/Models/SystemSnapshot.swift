@@ -169,15 +169,6 @@ public struct ProcessEntry: Sendable, Equatable, Identifiable {
 
     public var id: Int32 { pid }
 
-    public var impactLabel: String {
-        if cpuPercent >= 75.0 || memoryBytes >= 2_500_000_000 {
-            return "High"
-        } else if cpuPercent >= 25.0 || memoryBytes >= 1_000_000_000 {
-            return "Medium"
-        }
-        return "Low"
-    }
-
     public init(
         pid: Int32,
         name: String,
@@ -343,6 +334,49 @@ public struct AIUsageMetrics: Sendable, Equatable {
     public init() {}
 }
 
+/// One moment of the Dashboard charts. Timed, because the refresh rate varies and sampling pauses while no window is open.
+public struct HistoryPoint: Sendable, Equatable {
+    public let time: Date
+    public let cpuPercent: Double
+    public let gpuPercent: Double
+    public let memoryPercent: Double
+    public let networkBytesPerSec: Double
+    public let diskBytesPerSec: Double
+    public let watts: Double
+
+    public init(time: Date, snapshot s: SystemSnapshot) {
+        self.time = time
+        cpuPercent = s.cpu.totalPercent
+        gpuPercent = s.gpu.utilizationPercent
+        memoryPercent = s.memory.usedPercent
+        networkBytesPerSec = s.network.downloadBytesPerSec + s.network.uploadBytesPerSec
+        diskBytesPerSec = s.disk.readBytesPerSec + s.disk.writeBytesPerSec
+        watts = s.power.currentUseWatts
+    }
+}
+
+public extension Array where Element == HistoryPoint {
+    /// Adds a point and drops those older than the longest chart range.
+    mutating func record(_ point: HistoryPoint, keepingSeconds: TimeInterval = 120) {
+        append(point)
+        // The one point past the edge lets the line reach the left side of the chart
+        let firstInside = firstIndex { point.time.timeIntervalSince($0.time) <= keepingSeconds } ?? 0
+        if firstInside > 1 { removeFirst(firstInside - 1) }
+    }
+
+    /// Unbroken stretches: a gap longer than the slowest refresh means nothing was sampled.
+    func segments(maxGap: TimeInterval = 12) -> [ArraySlice<HistoryPoint>] {
+        var result = [ArraySlice<HistoryPoint>]()
+        var start = startIndex
+        for i in indices.dropFirst() where self[i].time.timeIntervalSince(self[i - 1].time) > maxGap {
+            result.append(self[start..<i])
+            start = i
+        }
+        if start < endIndex { result.append(self[start...]) }
+        return result
+    }
+}
+
 /// Something the user should look at, most urgent first.
 public enum HealthAlert: String, CaseIterable, Sendable {
     case memory = "Memory is almost full"
@@ -378,6 +412,7 @@ public struct SystemSnapshot: Sendable, Equatable {
     public var memoryHistory: [Float] = []
     public var netDownHistory: [Float] = []
     public var netUpHistory: [Float] = []
+    public var history: [HistoryPoint] = []
 
     public init() {}
 

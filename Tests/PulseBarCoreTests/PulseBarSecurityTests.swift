@@ -295,6 +295,17 @@ struct PulseBarSecurityTests {
         #expect(apps[0].name == "Arc" && apps[0].cpuPercent == 35 && apps[0].memoryBytes == 300)
     }
 
+    @Test("Chart history keeps the longest range and breaks the line where sampling paused")
+    func chartHistory() {
+        var history = [HistoryPoint]()
+        for second in 0...200 where !(150..<170).contains(second) {
+            history.record(HistoryPoint(time: Date(timeIntervalSince1970: Double(second)), snapshot: SystemSnapshot()))
+        }
+        #expect(history.first?.time.timeIntervalSince1970 == 79) // 120 seconds plus one point past the edge
+        #expect(history.segments().map(\.count) == [71, 31])
+        #expect([HistoryPoint]().segments().isEmpty)
+    }
+
     @Test("Half-width sections pair up; full-width and hidden ones never share a row")
     func packsPopoverRows() {
         let items = [

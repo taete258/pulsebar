@@ -74,3 +74,37 @@ struct LevelBar: View {
         .clipShape(Capsule())
     }
 }
+
+/// A line over the last `seconds`, placed by time so charts under each other line up.
+struct TimelineCanvas: View {
+    let history: [HistoryPoint]
+    let value: KeyPath<HistoryPoint, Double>
+    let seconds: Double
+    /// Top of the scale. Nil fits the highest value, but never less than `minimumPeak`.
+    var fixedMax: Double?
+    var minimumPeak: Double = 1
+    let color: Color
+
+    var body: some View {
+        Canvas { context, size in
+            for i in 0...4 {
+                let x = min(size.width - 1, size.width * CGFloat(i) / 4)
+                context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)), with: .color(PulseTheme.border))
+            }
+            guard let end = history.last?.time else { return }
+            let visible = history.filter { end.timeIntervalSince($0.time) <= seconds + 12 }
+            let peak = fixedMax ?? max(minimumPeak, visible.map { $0[keyPath: value] }.max() ?? 0)
+            for segment in visible.segments() {
+                var line = Path()
+                for point in segment {
+                    let x = size.width * (1 - end.timeIntervalSince(point.time) / seconds)
+                    let y = size.height - 6 - (size.height - 14) * min(1, max(0, point[keyPath: value] / peak))
+                    if line.isEmpty { line.move(to: CGPoint(x: x, y: y)) } else { line.addLine(to: CGPoint(x: x, y: y)) }
+                }
+                context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
+            }
+        }
+        .clipped()
+        .accessibilityHidden(true)
+    }
+}
