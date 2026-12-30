@@ -439,12 +439,6 @@ public struct SettingsWindowView: View {
                     .toggleStyle(.switch)
                     .tint(PulseTheme.accentBlue)
 
-                Toggle("Click Date & Time opens macOS Notification Center", isOn: $coordinator.settings.dateClickOpensNotificationCenter)
-                    .font(.system(size: 12))
-                    .foregroundStyle(PulseTheme.textPrimary)
-                    .toggleStyle(.switch)
-                    .tint(PulseTheme.accentBlue)
-
                 Divider().overlay(PulseTheme.border)
 
                 // Individual Item Toggles (Single Menu Bar Slot)
@@ -755,7 +749,7 @@ public struct SettingsWindowView: View {
                 if let onOpenPermissions {
                     Divider().overlay(PulseTheme.border)
                     HStack {
-                        Text("Optional macOS Permissions (Calendar, Location, Accessibility)")
+                        Text("Optional macOS Permission (Location, for Wi-Fi names)")
                             .font(.system(size: 12))
                             .foregroundStyle(PulseTheme.textSecondary)
                         Spacer()

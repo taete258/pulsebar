@@ -393,19 +393,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
                         showContextMenu()
                         return
                     }
-                    if coordinator.settings.dateClickOpensNotificationCenter {
-                        if NotificationCenterService.openNativeNotificationCenter() {
-                            return
-                        }
-                    }
-                    showQuickPopover(target: .dateTime, relativeTo: sender, rect: anchorRect) { [weak self] in
-                        AnyView(DateCalendarPopoverView(
-                            onOpenNotificationCenter: {
-                                self?.quickPopover.performClose(nil)
-                                if !NotificationCenterService.openNativeNotificationCenter() {
-                                    self?.openOnboardingWindow()
-                                }
-                            },
+                    showQuickPopover(target: .dateTime, relativeTo: sender, rect: anchorRect) {
+                        AnyView(DateTimePopoverView(
                             onOpenSettings: { [weak self] in self?.openSettingsWindow() },
                             onQuit: { NSApp.terminate(nil) }
                         ))

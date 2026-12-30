@@ -62,16 +62,10 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
-    <key>NSCalendarsFullAccessUsageDescription</key>
-    <string>PulseBar reads today's calendar events locally to display them inside the Date &amp; Time popover. No data leaves your Mac.</string>
-    <key>NSCalendarsUsageDescription</key>
-    <string>PulseBar reads today's calendar events locally to display them inside the Date &amp; Time popover. No data leaves your Mac.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>macOS requires Location access so PulseBar can display the current Wi-Fi network name (SSID) in the Wi-Fi popover. Your location is never tracked or transmitted.</string>
     <key>NSLocationUsageDescription</key>
     <string>macOS requires Location access so PulseBar can display the current Wi-Fi network name (SSID) in the Wi-Fi popover. Your location is never tracked or transmitted.</string>
-    <key>NSAppleEventsUsageDescription</key>
-    <string>PulseBar uses Automation to open macOS Notification Center when you click the Date &amp; Time menu bar item.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key>
@@ -82,7 +76,8 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 PLIST
 
 echo "==> Signing ${APP_NAME}.app with Hardened Runtime (--options runtime)..."
-codesign --force --sign - --options runtime "${BUNDLE_DIR}"
+# Hardened Runtime silently blocks the Location prompt without this entitlement
+codesign --force --sign - --options runtime --entitlements "${SCRIPT_DIR}/PulseBar.entitlements" "${BUNDLE_DIR}"
 codesign --verify --deep --strict --verbose=2 "${BUNDLE_DIR}"
 
 echo "==> Bundle ready: ${BUNDLE_DIR}"

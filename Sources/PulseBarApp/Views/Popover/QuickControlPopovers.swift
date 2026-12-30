@@ -604,14 +604,11 @@ struct BatteryControlPopoverView: View {
     }
 }
 
-// MARK: - Date & Time / EventKit Calendar / Notification Center Popover
+// MARK: - Date & Time Popover
 
-struct DateCalendarPopoverView: View {
-    var onOpenNotificationCenter: () -> Void
+struct DateTimePopoverView: View {
     var onOpenSettings: () -> Void = {}
     var onQuit: () -> Void = {}
-    @LocalState private var events: [CalendarEventSummary] = []
-    @LocalState private var calendarAuthorized: Bool = CalendarService.isAuthorized()
     @LocalState private var now: Date = Date()
 
     private static let timeFmt: DateFormatter = {
@@ -685,83 +682,6 @@ struct DateCalendarPopoverView: View {
             .padding(.vertical, 4)
             .background(RoundedRectangle(cornerRadius: 10).fill(PulseTheme.surfaceHigh.opacity(0.6)))
 
-            Divider().overlay(PulseTheme.border)
-
-            // Today's Events (EventKit)
-            HStack {
-                Text("Today's Events")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(PulseTheme.textSecondary)
-                Spacer()
-                if calendarAuthorized {
-                    Button("Calendar App") {
-                        CalendarService.openCalendarApp()
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11))
-                    .foregroundStyle(PulseTheme.accentBlue)
-                }
-            }
-
-            if !calendarAuthorized {
-                HStack {
-                    Text("Allow Calendar access to show today's events.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(PulseTheme.textMuted)
-                    Spacer()
-                    Button("Allow") {
-                        CalendarService.requestAccess { granted in
-                            Task { @MainActor in
-                                calendarAuthorized = granted
-                                if granted { events = CalendarService.fetchEvents(for: now) }
-                            }
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-            } else if events.isEmpty {
-                Text("No events scheduled today.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(PulseTheme.textMuted)
-                    .padding(.vertical, 4)
-            } else {
-                VStack(spacing: 5) {
-                    ForEach(events) { ev in
-                        HStack(spacing: 8) {
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(colorFromHex(ev.colorHex))
-                                .frame(width: 3, height: 24)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(ev.title)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(PulseTheme.textPrimary)
-                                    .lineLimit(1)
-                                Text(ev.isAllDay ? "All Day" : "\(Self.timeFmt.string(from: ev.startTime)) – \(Self.timeFmt.string(from: ev.endTime))")
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(PulseTheme.textSecondary)
-                            }
-                            Spacer()
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(PulseTheme.surfaceHigh))
-                    }
-                }
-            }
-
-            Button {
-                onOpenNotificationCenter()
-            } label: {
-                Text("Open Notification Center")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(PulseTheme.accentBlue))
-            }
-            .buttonStyle(.plain)
-
             QuickPopoverFooter(onOpenSettings: onOpenSettings, onQuit: onQuit)
         }
         .padding(14)
@@ -770,17 +690,6 @@ struct DateCalendarPopoverView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             now = Date()
-            calendarAuthorized = CalendarService.isAuthorized()
-            if calendarAuthorized {
-                events = CalendarService.fetchEvents(for: now)
-            }
         }
-    }
-
-    private func colorFromHex(_ hex: UInt32) -> Color {
-        let r = Double((hex >> 16) & 0xFF) / 255.0
-        let g = Double((hex >> 8) & 0xFF) / 255.0
-        let b = Double(hex & 0xFF) / 255.0
-        return Color(red: r, green: g, blue: b)
     }
 }

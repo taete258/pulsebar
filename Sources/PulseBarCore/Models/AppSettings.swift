@@ -211,7 +211,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var orderedMenuBarItems: [MenuBarItemKind] {
         MenuBarItemKind.normalizedOrder(menuBarItemOrder)
     }
-    public var dateClickOpensNotificationCenter: Bool = true
     public var hasCompletedOnboarding: Bool = false
     public var batteryPowerMode: BatteryPowerMode = .auto
     public var menuBarShowLabels: Bool = true

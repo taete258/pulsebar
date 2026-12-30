@@ -38,17 +38,6 @@ public struct PermissionOnboardingView: View {
 
             VStack(spacing: 10) {
                 permissionRow(
-                    icon: "calendar",
-                    color: PulseTheme.accentBlue,
-                    title: "Calendars (EventKit)",
-                    subtitle: "Show today's events in the Date & Time popover.",
-                    granted: permissions.calendarAuthorized,
-                    buttonTitle: "Allow"
-                ) {
-                    permissions.requestCalendarAccess()
-                }
-
-                permissionRow(
                     icon: "wifi",
                     color: PulseTheme.accentGreen,
                     title: "Location Services (Wi-Fi SSID)",
@@ -57,17 +46,6 @@ public struct PermissionOnboardingView: View {
                     buttonTitle: "Allow"
                 ) {
                     permissions.requestLocationAccess()
-                }
-
-                permissionRow(
-                    icon: "bell.badge",
-                    color: PulseTheme.accentAmber,
-                    title: "Accessibility (Notification Center)",
-                    subtitle: "Lets clicking Date & Time open the real macOS Notification Center.",
-                    granted: permissions.accessibilityTrusted,
-                    buttonTitle: "Grant"
-                ) {
-                    permissions.requestAccessibilityAccess()
                 }
 
                 permissionRow(
