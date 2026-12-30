@@ -84,8 +84,7 @@ public struct FullDashboardView: View {
     }
 
     private func cpuMainCard(_ s: SystemSnapshot, tempUnit: TemperatureUnitPreference) -> some View {
-        let pCores = s.cpu.perCoreLoads.filter(\.isPerformance)
-        let eCores = s.cpu.perCoreLoads.filter { !$0.isPerformance }
+        let levelSummary = s.cpu.coreLevels.map { "\($0.count) \($0.name)" }.joined(separator: " + ")
 
         return PulseCard {
             VStack(alignment: .leading, spacing: 10) {
@@ -94,7 +93,7 @@ public struct FullDashboardView: View {
                         Text("CPU Utilization")
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(PulseTheme.textPrimary)
-                        Text("\(s.cpu.perCoreLoads.count)-Core (\(s.cpu.performanceCoreCount) Performance + \(s.cpu.efficiencyCoreCount) Efficiency)")
+                        Text(s.cpu.coreLevels.count > 1 ? "\(s.cpu.perCoreLoads.count)-Core (\(levelSummary))" : "\(s.cpu.perCoreLoads.count)-Core")
                             .font(.system(size: 11.5))
                             .foregroundStyle(PulseTheme.textSecondary)
                     }
@@ -122,11 +121,12 @@ public struct FullDashboardView: View {
 
                 if !s.cpu.perCoreLoads.isEmpty {
                     HStack(alignment: .top, spacing: 16) {
-                        if !pCores.isEmpty {
-                            verticalCoreGroup(title: "Performance Cores", cores: pCores, color: PulseTheme.accentBlue)
-                        }
-                        if !eCores.isEmpty {
-                            verticalCoreGroup(title: "Efficiency Cores", cores: eCores, color: PulseTheme.accentCyan)
+                        ForEach(Array(s.cpu.coreLevels.enumerated()), id: \.offset) { index, level in
+                            verticalCoreGroup(
+                                title: "\(level.name) Cores",
+                                cores: s.cpu.perCoreLoads.filter { $0.level == index },
+                                color: PulseTheme.coreLevelColor(level.name)
+                            )
                         }
                     }
                 }

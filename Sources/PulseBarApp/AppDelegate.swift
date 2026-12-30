@@ -658,7 +658,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
             settings.menuBarSeparator.rawValue,
             settings.menuBarFixedSlotWidth ? "F" : "V",
             settings.menuBarShowIcon ? "I" : "-",
-            settings.menuBarShowSparkline ? "S:\(snapshot.cpuHistory.count):\(Int((snapshot.cpuHistory.last ?? 0).rounded()))" : "-",
+            settings.menuBarShowSparkline ? "S:\(snapshot.cpuHistory.suffix(16).map { Int($0.rounded()) })" : "-",
             settings.orderedMenuBarItems.map(\.rawValue).joined(separator: ",")
         ]
         if settings.menuBarShowCPU { parts.append("c:\(Int(snapshot.cpu.totalPercent.rounded()))") }

@@ -47,6 +47,14 @@ public enum PulseTheme {
     public static let accentPurple = Color(red: 0xBF / 255.0, green: 0x5A / 255.0, blue: 0xF2 / 255.0)
     public static let accentRed = Color(red: 0xFF / 255.0, green: 0x45 / 255.0, blue: 0x3A / 255.0)
 
+    public static func coreLevelColor(_ name: String) -> Color {
+        switch name {
+        case "Super": return accentPurple
+        case "Efficiency": return accentCyan
+        default: return accentBlue
+        }
+    }
+
     public static func formatGB(_ bytes: UInt64, decimals: Int = 1) -> String {
         let gb = Double(bytes) / 1_073_741_824.0
         return String(format: "%.\(decimals)f GB", gb)

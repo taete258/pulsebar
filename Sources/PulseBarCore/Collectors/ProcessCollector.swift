@@ -7,11 +7,8 @@ public final class ProcessCollector {
     private var pidBuffer = [pid_t](repeating: 0, count: maxTrackedPIDs)
     private var previousCPUNS: [pid_t: UInt64] = [:]
     private var lastSampleTime: Date?
-    private let logicalCores: Double
 
-    public init() {
-        self.logicalCores = Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
-    }
+    public init() {}
 
     public func clearState() {
         previousCPUNS.removeAll(keepingCapacity: false)
@@ -50,13 +47,12 @@ public final class ProcessCollector {
             var cpuPct = 0.0
             if elapsedNS > 0, let prevNS = previousCPUNS[pid] {
                 let deltaNS = SafeArithmetic.safeDelta(sample.total_cpu_ns, prevNS)
-                // Normalize to 0..100% of total machine capacity (or per-core capped safely)
-                let singleCorePct = (Double(deltaNS) / elapsedNS) * 100.0
-                cpuPct = SafeArithmetic.clampFinite(singleCorePct / logicalCores * 2.0, min: 0, max: 100.0)
+                // Share of one core, like Activity Monitor: 100% is one busy core, so threads can exceed it
+                cpuPct = Double(deltaNS) / elapsedNS * 100.0
             }
 
             // Skip completely idle tiny background daemons to avoid unnecessary string allocations
-            if cpuPct < 0.05 && sample.phys_footprint_bytes < 15_000_000 {
+            if cpuPct < 0.3 && sample.phys_footprint_bytes < 15_000_000 {
                 continue
             }
 

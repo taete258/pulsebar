@@ -282,12 +282,42 @@ struct PulseBarSecurityTests {
         }
     }
 
+    @Test("ProcessCollector reports one busy thread as about 100%, like Activity Monitor")
+    func processCPUPercentIsPerCore() throws {
+        let collector = ProcessCollector()
+        _ = collector.sample(limit: 25)
+        let end = Date().addingTimeInterval(0.6)
+        while Date() < end {}
+        let own = try #require(collector.sample(limit: 25).topCPU.first { $0.pid == getpid() })
+        #expect(own.cpuPercent > 50 && own.cpuPercent < 180)
+    }
+
+    @Test("CPUCollector maps cores to Super/Performance/Efficiency levels and rejects unknown layouts")
+    func coreLevelAssignment() {
+        let superLevel = CoreLevel(name: "Super", count: 2)
+        let perf = CoreLevel(name: "Performance", count: 4)
+        let eff = CoreLevel(name: "Efficiency", count: 6)
+        let e6 = [String](repeating: "E", count: 6), m4 = [String](repeating: "M", count: 4)
+
+        // M6: E cores first, then Super (P), then Performance (M)
+        #expect(CPUCollector.assignLevels(clusterTypes: e6 + ["P", "P"] + m4, levels: [superLevel, perf, eff])
+            == [2, 2, 2, 2, 2, 2, 0, 0, 1, 1, 1, 1])
+        // Two levels, as on earlier Apple Silicon
+        #expect(CPUCollector.assignLevels(clusterTypes: ["E", "E", "P"], levels: [CoreLevel(name: "Performance", count: 1), CoreLevel(name: "Efficiency", count: 2)])
+            == [1, 1, 0])
+        // Intel, unknown letters, and mismatched counts fall back to a plain list
+        #expect(CPUCollector.assignLevels(clusterTypes: [], levels: []) == nil)
+        #expect(CPUCollector.assignLevels(clusterTypes: ["E", "X"], levels: [CoreLevel(name: "Efficiency", count: 1)]) == nil)
+        #expect(CPUCollector.assignLevels(clusterTypes: e6 + ["P"], levels: [superLevel, eff]) == nil)
+    }
+
     @Test("Live Darwin/Mach/IOKit collectors execute cleanly without leaks or invalid ranges")
     func liveCollectorsSmokeTest() {
         let cpuCol = CPUCollector()
         _ = cpuCol.sample(includePerCore: true)
         let cpu = cpuCol.sample(includePerCore: true)
         #expect(cpu.totalPercent >= 0 && cpu.totalPercent <= 100)
+        #expect(cpu.coreLevels.map(\.count).reduce(0, +) == cpu.perCoreLoads.count)
 
         let mem = MemoryCollector().sample()
         #expect(mem.totalBytes > 0)

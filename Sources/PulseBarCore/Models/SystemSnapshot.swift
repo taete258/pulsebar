@@ -12,16 +12,27 @@ public enum PopoverModule: String, CaseIterable, Codable, Sendable, Identifiable
     public var id: String { rawValue }
 }
 
+/// A group of identical cores, fastest first (e.g. Super, Performance, Efficiency).
+public struct CoreLevel: Sendable, Equatable {
+    public let name: String
+    public let count: Int
+
+    public init(name: String, count: Int) {
+        self.name = name
+        self.count = count
+    }
+}
+
 public struct CoreLoadSample: Sendable, Equatable, Identifiable {
     public let id: Int
     public let label: String
-    public let isPerformance: Bool
+    public let level: Int // Index into CPUMetrics.coreLevels
     public let usagePercent: Double
 
-    public init(id: Int, label: String, isPerformance: Bool, usagePercent: Double) {
+    public init(id: Int, label: String, level: Int, usagePercent: Double) {
         self.id = id
         self.label = label
-        self.isPerformance = isPerformance
+        self.level = level
         self.usagePercent = SafeArithmetic.clampFinite(usagePercent, min: 0, max: 100)
     }
 }
@@ -34,8 +45,7 @@ public struct CPUMetrics: Sendable, Equatable {
     public var loadAvg1: Double = 0
     public var loadAvg5: Double = 0
     public var loadAvg15: Double = 0
-    public var performanceCoreCount: Int = 0
-    public var efficiencyCoreCount: Int = 0
+    public var coreLevels: [CoreLevel] = []
     public var perCoreLoads: [CoreLoadSample] = []
     public var temperatureC: Double = 0
 
@@ -160,9 +170,9 @@ public struct ProcessEntry: Sendable, Equatable, Identifiable {
     public var id: Int32 { pid }
 
     public var impactLabel: String {
-        if cpuPercent >= 12.0 || memoryBytes >= 2_500_000_000 {
+        if cpuPercent >= 75.0 || memoryBytes >= 2_500_000_000 {
             return "High"
-        } else if cpuPercent >= 4.0 || memoryBytes >= 1_000_000_000 {
+        } else if cpuPercent >= 25.0 || memoryBytes >= 1_000_000_000 {
             return "Medium"
         }
         return "Low"

@@ -90,8 +90,6 @@ public struct DetailContainerView: View {
         let cpu = coordinator.snapshot.cpu
         let pwr = coordinator.snapshot.power
         let tempStr = coordinator.settings.temperatureUnit.format(cpu.temperatureC)
-        let pCores = cpu.perCoreLoads.filter(\.isPerformance)
-        let eCores = cpu.perCoreLoads.filter { !$0.isPerformance }
 
         return VStack(spacing: 8) {
             PulseCard {
@@ -152,17 +150,12 @@ public struct DetailContainerView: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(PulseTheme.textPrimary)
 
-                        if !pCores.isEmpty {
-                            Text("Performance Cores (\(pCores.first?.label ?? "P1")–\(pCores.last?.label ?? "Pn"))")
+                        ForEach(Array(cpu.coreLevels.enumerated()), id: \.offset) { index, level in
+                            let cores = cpu.perCoreLoads.filter { $0.level == index }
+                            Text("\(level.name) Cores (\(cores.first?.label ?? "")–\(cores.last?.label ?? ""))")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(PulseTheme.textSecondary)
-                            coreGrid(pCores, color: PulseTheme.accentBlue)
-                        }
-                        if !eCores.isEmpty {
-                            Text("Efficiency Cores (\(eCores.first?.label ?? "E1")–\(eCores.last?.label ?? "En"))")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(PulseTheme.textSecondary)
-                            coreGrid(eCores, color: PulseTheme.accentCyan)
+                            coreGrid(cores, color: PulseTheme.coreLevelColor(level.name))
                         }
                     }
                 }
