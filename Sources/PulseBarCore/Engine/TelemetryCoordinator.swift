@@ -39,6 +39,10 @@ private final class TelemetryWorker: @unchecked Sendable {
         energyTracker.reset()
     }
 
+    func persistEnergyLedger() {
+        energyTracker.persistNow()
+    }
+
     func clearForegroundOnlyCaches(keepCPUSparkline: Bool) -> SystemSnapshot {
         processCollector.clearState()
         lastProcessTime = nil
@@ -319,6 +323,11 @@ public final class TelemetryCoordinator: ObservableObject {
         }
     }
 
+    public func persistEnergyBeforeQuit() {
+        let w = worker
+        queue.sync { w.persistEnergyLedger() }
+    }
+
     public func triggerImmediateRefresh() {
         guard !isSleeping else { return }
         let currentSettings = settings
@@ -400,7 +409,7 @@ public final class TelemetryCoordinator: ObservableObject {
             } else if settings.menuBarShowDateTime {
                 idleBase = 15.0
             } else {
-                idleBase = settings.electricityUpdateInterval
+                idleBase = 60.0 // The energy tracker ignores gaps over 65s, so sample at least once a minute
             }
             interval = max(1.0, idleBase)
         }

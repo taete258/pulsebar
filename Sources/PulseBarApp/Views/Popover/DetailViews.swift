@@ -510,7 +510,7 @@ public struct DetailContainerView: View {
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(PulseTheme.textPrimary)
                                 Spacer()
-                                Text("Updates every \(Int(cost.updateIntervalSeconds))s")
+                                Text(cost.updateIntervalSeconds >= 86_400 ? "Updates daily" : "Updates hourly")
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(PulseTheme.textSecondary)
                             }

@@ -55,6 +55,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelega
         }
     }
 
+    public func applicationWillTerminate(_ notification: Notification) {
+        guard statusItem != nil else { return } // Duplicate instance: the running copy owns the ledger
+        coordinator.persistEnergyBeforeQuit()
+    }
+
     // MARK: - Single Unified Menu Bar Status Item
 
     private func setupStatusItem() {

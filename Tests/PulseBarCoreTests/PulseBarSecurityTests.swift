@@ -78,7 +78,7 @@ struct PulseBarSecurityTests {
         #expect(clean.activeInterval >= 0.5)
         #expect(clean.idleInterval >= 1.0)
         #expect(clean.electricityRatePerKWh == 0.0)
-        #expect(clean.electricityUpdateInterval >= 5.0)
+        #expect(clean.electricityUpdateInterval == 3600.0)
         #expect(clean.historyRetentionMinutes == 60)
         #expect(clean.widgets.count == WidgetKind.allCases.count)
         #expect(clean.widgets.allSatisfy { $0.columnSpan == 1 || $0.columnSpan == 2 })
@@ -197,6 +197,47 @@ struct PulseBarSecurityTests {
         )
         #expect(afterMidnight.todayKWh == 0)
         #expect(abs(afterMidnight.monthKWh - 0.0005) < 0.00001)
+    }
+
+    @Test("EnergyCostTracker hourly/daily refresh keeps every sample, writes hourly, and saves on quit")
+    func energyTrackerSlowRefresh() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("PulseBarEnergy-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        let t0 = cal.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 21))!
+
+        for interval in [3600.0, 86_400.0] {
+            let root = tmp.appendingPathComponent("\(Int(interval))")
+            var settings = AppSettings()
+            settings.electricityCostEnabled = true
+            settings.electricityUpdateInterval = interval
+            #expect(settings.sanitized().electricityUpdateInterval == interval)
+            let tracker = EnergyCostTracker(storageRoot: root, now: t0)
+            func sample(minute: Int) -> ElectricityCostSnapshot {
+                tracker.recordSample(currentUseWatts: 60, currentChargeWatts: 0, isExternalPower: true, settings: settings, now: t0.addingTimeInterval(Double(minute) * 60))
+            }
+            func saved() throws -> Double {
+                try #require(try SecureAppStorage.readSecureJSON(PersistedEnergyLedger.self, filename: "energy_ledger.json", customRoot: root)).todayKWh
+            }
+
+            for m in 0...59 { #expect(sample(minute: m).todayKWh == 0) }
+            #expect(try saved() == 0)
+            // 60 W for 60 minutes = 0.06 kWh
+            #expect(abs(sample(minute: 60).todayKWh - (interval == 3600 ? 0.06 : 0)) < 1e-9)
+            #expect(abs(try saved() - 0.06) < 1e-9)
+
+            for m in 61...90 { _ = sample(minute: m) }
+            #expect(abs(try saved() - 0.06) < 1e-9)
+            tracker.persistNow(now: t0.addingTimeInterval(90 * 60))
+            #expect(abs(try saved() - 0.09) < 1e-9)
+
+            // Crossing midnight (minute 180) refreshes even when the daily interval has not elapsed
+            for m in 91...179 { _ = sample(minute: m) }
+            let nextDay = sample(minute: 180)
+            #expect(nextDay.todayKWh < 0.002)
+            #expect(abs(nextDay.monthKWh - 0.18) < 1e-9)
+        }
     }
 
     @Test("100-iteration Mach/IOKit collector stress audit leaks zero Mach ports or VM pages")

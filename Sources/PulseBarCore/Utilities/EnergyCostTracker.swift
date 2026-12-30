@@ -21,6 +21,8 @@ public final class EnergyCostTracker {
     private static let ledgerFilename = "energy_ledger.json"
     /// Maximum integration step (seconds) so overnight Mac sleep never bills sleeping hours at pre-sleep wattage.
     private static let maxIntegrationStepSeconds: TimeInterval = 65.0
+    /// Ledger writes are hourly at most (plus on quit), so a crash loses no more than an hour of usage.
+    private static let persistIntervalSeconds: TimeInterval = 3600.0
 
     private let storageRoot: URL?
     private var ledger: PersistedEnergyLedger
@@ -101,11 +103,12 @@ public final class EnergyCostTracker {
         }
         lastSampleDate = now
 
-        let interval = SafeArithmetic.clampFinite(settings.electricityUpdateInterval, min: 5, max: 300, fallback: 30)
+        let interval = SafeArithmetic.clampFinite(settings.electricityUpdateInterval, min: 5, max: 86_400, fallback: 3600)
         let shouldPublish: Bool
         if forcePublish || lastPublishedDate == nil || !cachedSnapshot.isEnabled {
             shouldPublish = true
-        } else if let lastPub = lastPublishedDate, now.timeIntervalSince(lastPub) >= interval {
+        } else if let lastPub = lastPublishedDate,
+                  now.timeIntervalSince(lastPub) >= interval || Self.keys(for: lastPub).day != day {
             shouldPublish = true
         } else {
             shouldPublish = false
@@ -125,19 +128,24 @@ public final class EnergyCostTracker {
             snap.monthCost = ledger.monthKWh * rate
             cachedSnapshot = snap
             lastPublishedDate = now
-            persistIfNeeded(now: now, force: false)
         } else {
             // Keep currency/rate/interval metadata current if user edited settings
             cachedSnapshot.currencySymbol = settings.electricityCurrency.symbol
             cachedSnapshot.ratePerKWh = settings.electricityRatePerKWh
             cachedSnapshot.updateIntervalSeconds = interval
         }
+        persistIfNeeded(now: now, force: false)
 
         return cachedSnapshot
     }
 
+    /// Saves usage accumulated since the last hourly write; call before the app quits.
+    public func persistNow(now: Date = Date()) {
+        persistIfNeeded(now: now, force: true)
+    }
+
     private func persistIfNeeded(now: Date, force: Bool) {
-        if !force, let last = lastPersistedDate, now.timeIntervalSince(last) < 60.0 {
+        if !force, let last = lastPersistedDate, now.timeIntervalSince(last) < Self.persistIntervalSeconds {
             return
         }
         lastPersistedDate = now
