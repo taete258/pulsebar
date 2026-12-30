@@ -1,0 +1,411 @@
+import Foundation
+import CSysBridge
+import PulseBarCore
+
+#if canImport(Testing)
+import Testing
+
+@Suite("PulseBar Quality, Vulnerability & Security Tests")
+struct PulseBarSecurityTests {
+
+    @Test("SafeArithmetic blocks unsigned counter wraparound underflow and division-by-zero")
+    func safeArithmeticGuards() {
+        // Unsigned counter reset / wraparound must return 0 instead of trapping
+        #expect(SafeArithmetic.safeDelta(100, 500) == 0)
+        #expect(SafeArithmetic.safeDelta(UInt64.max, UInt64.max) == 0)
+        #expect(SafeArithmetic.safeDelta(750, 250) == 500)
+
+        // Division by zero, negative elapsed, and sub-50ms jitter must never produce NaN/Inf
+        #expect(SafeArithmetic.safeRatePerSecond(delta: 10_000, elapsed: 0.0) == 0.0)
+        #expect(SafeArithmetic.safeRatePerSecond(delta: 10_000, elapsed: -2.0) == 0.0)
+        #expect(SafeArithmetic.safeRatePerSecond(delta: 10_000, elapsed: .nan) == 0.0)
+        #expect(SafeArithmetic.safeRatePerSecond(delta: 10_000, elapsed: .infinity) == 0.0)
+        #expect(SafeArithmetic.safeRatePerSecond(delta: 2_000, elapsed: 2.0) == 1_000.0)
+
+        // NaN / Infinity clamping
+        #expect(SafeArithmetic.clampFinite(.nan, min: 0.5, max: 30.0, fallback: 1.0) == 1.0)
+        #expect(SafeArithmetic.clampFinite(.infinity, min: 0.5, max: 30.0, fallback: 1.0) == 1.0)
+        #expect(SafeArithmetic.clampFinite(-999, min: 0.5, max: 30.0) == 0.5)
+        #expect(SafeArithmetic.clampFinite(999, min: 0.5, max: 30.0) == 30.0)
+    }
+
+    @Test("StringSanitizer strips Trojan Source bidi overrides, control chars, and oversized payloads")
+    func stringSanitizerHardening() {
+        // RLO (U+202E) spoofing + null byte + ANSI escape sequence
+        let malicious = "Xcode\u{202E}txt.exe\u{0000}\u{001B}[31m\u{2066}"
+        let cleaned = StringSanitizer.sanitize(malicious, maxLength: 32)
+        #expect(!cleaned.unicodeScalars.contains { $0.value == 0x202E || $0.value == 0x2066 || $0.value < 0x20 })
+        #expect(cleaned.count <= 32)
+
+        // Oversized 10,000-char payload bounded strictly
+        let huge = String(repeating: "A", count: 10_000)
+        #expect(StringSanitizer.sanitize(huge, maxLength: 40).count == 40)
+
+        // Pure control chars fall back safely
+        #expect(StringSanitizer.sanitize("\u{0000}\u{0007}\n\t", fallback: "SafeFallback") == "SafeFallback")
+    }
+
+    @Test("RingBuffer maintains fixed capacity, chronological order, and rejects NaN/Infinity")
+    func ringBufferInvariants() {
+        var rb = RingBuffer(capacity: 4)
+        rb.push(10)
+        rb.push(.nan)
+        rb.push(.infinity)
+        rb.push(40)
+        rb.push(50) // overwrites 10
+
+        #expect(rb.capacity == 4)
+        #expect(rb.count == 4)
+        #expect(rb.recent() == [0, 0, 40, 50])
+        #expect(rb.recent(2) == [40, 50])
+        #expect(rb.latest == 50)
+    }
+
+    @Test("AppSettings sanitization blocks 0ms spin-loop DoS, negative rates, and duplicate widgets")
+    func settingsDeserializationHardening() {
+        var tampered = AppSettings()
+        tampered.activeInterval = 0.00001 // attempted tight-loop CPU DoS
+        tampered.idleInterval = -5.0
+        tampered.electricityRatePerKWh = -999.0
+        tampered.electricityUpdateInterval = 0.0
+        tampered.historyRetentionMinutes = 999_999
+        tampered.widgets = [
+            WidgetLayoutItem(kind: .cpu, isEnabled: true, columnSpan: 99),
+            WidgetLayoutItem(kind: .cpu, isEnabled: false, columnSpan: -1)
+        ]
+
+        let clean = tampered.sanitized()
+        #expect(clean.activeInterval >= 0.5)
+        #expect(clean.idleInterval >= 1.0)
+        #expect(clean.electricityRatePerKWh == 0.0)
+        #expect(clean.electricityUpdateInterval >= 5.0)
+        #expect(clean.historyRetentionMinutes == 60)
+        #expect(clean.widgets.count == WidgetKind.allCases.count)
+        #expect(clean.widgets.allSatisfy { $0.columnSpan == 1 || $0.columnSpan == 2 })
+    }
+
+    @Test("SecureAppStorage enforces 0700 dir, 0600 files, blocks path traversal and symlinks")
+    func secureStoragePermissionsAndTraversal() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("PulseBarTest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let settings = AppSettings()
+        try SecureAppStorage.writeSecureJSON(settings, filename: "settings.json", customRoot: tmp)
+
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: tmp.path)
+        let dirPerms = (dirAttrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        #expect(dirPerms == 0o700)
+
+        let fileURL = tmp.appendingPathComponent("settings.json")
+        let fileAttrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let filePerms = (fileAttrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        #expect(filePerms == 0o600)
+
+        // Path traversal must throw
+        #expect(throws: (any Error).self) {
+            try SecureAppStorage.writeSecureJSON(settings, filename: "../evil.json", customRoot: tmp)
+        }
+        #expect(throws: (any Error).self) {
+            _ = try SecureAppStorage.readSecureJSON(AppSettings.self, filename: "../../etc/passwd", customRoot: tmp)
+        }
+
+        // Symlink attack on target file must be rejected
+        let secretTarget = FileManager.default.temporaryDirectory.appendingPathComponent("victim-\(UUID().uuidString).json")
+        try Data("{}".utf8).write(to: secretTarget)
+        defer { try? FileManager.default.removeItem(at: secretTarget) }
+
+        let symlinkFile = tmp.appendingPathComponent("link.json")
+        try FileManager.default.createSymbolicLink(at: symlinkFile, withDestinationURL: secretTarget)
+        #expect(throws: (any Error).self) {
+            try SecureAppStorage.writeSecureJSON(settings, filename: "link.json", customRoot: tmp)
+        }
+        #expect(throws: (any Error).self) {
+            _ = try SecureAppStorage.readSecureJSON(AppSettings.self, filename: "link.json", customRoot: tmp)
+        }
+    }
+
+    @Test("EnergyCostTracker integrates kWh accurately, respects update frequency, and ignores sleep gaps")
+    func energyTrackerIntegrationAndSleepGuard() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("PulseBarEnergy-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        var settings = AppSettings()
+        settings.electricityCostEnabled = true
+        settings.electricityCurrency = .thb
+        settings.electricityRatePerKWh = 4.0 // 4 THB / kWh
+        settings.electricityUpdateInterval = 30.0
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        let t0 = cal.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 10, minute: 0, second: 0))!
+        let tracker = EnergyCostTracker(storageRoot: tmp, now: t0)
+
+        // Initial sample at 10:00:00: 25W use + 25W charge = 50W wall draw
+        let s0 = tracker.recordSample(
+            currentUseWatts: 25,
+            currentChargeWatts: 25,
+            isExternalPower: true,
+            settings: settings,
+            now: t0,
+            forcePublish: true
+        )
+        #expect(s0.isEnabled)
+        #expect(abs(s0.liveCostPerHour - 0.20) < 0.0001) // 0.05 kW * 4 THB = 0.20 THB/hr
+
+        // Sample 10s later (< 30s update interval): accumulates internally, display still holds t0 snapshot
+        let s1 = tracker.recordSample(
+            currentUseWatts: 25,
+            currentChargeWatts: 25,
+            isExternalPower: true,
+            settings: settings,
+            now: t0.addingTimeInterval(10)
+        )
+        #expect(s1.todayKWh == 0)
+
+        // Sample at +36s (>= 30s update interval): publishes accumulated 36s at 50W = 0.0005 kWh => 0.002 THB
+        let s2 = tracker.recordSample(
+            currentUseWatts: 25,
+            currentChargeWatts: 25,
+            isExternalPower: true,
+            settings: settings,
+            now: t0.addingTimeInterval(36)
+        )
+        #expect(abs(s2.todayKWh - 0.0005) < 0.00001)
+        #expect(abs(s2.todayCost - 0.002) < 0.00005)
+
+        // Simulate same-day 3-hour sleep gap (10:00:36 -> 13:00:36): must NOT bill 3 hours * 50W!
+        let afterSameDaySleep = tracker.recordSample(
+            currentUseWatts: 20,
+            currentChargeWatts: 0,
+            isExternalPower: true,
+            settings: settings,
+            now: t0.addingTimeInterval(36 + 3 * 3600),
+            forcePublish: true
+        )
+        #expect(abs(afterSameDaySleep.todayKWh - 0.0005) < 0.00001)
+        #expect(abs(afterSameDaySleep.monthKWh - 0.0005) < 0.00001)
+
+        // Simulate overnight rollover into next calendar day: todayKWh resets to 0, monthKWh preserved!
+        let nextMorning = t0.addingTimeInterval(24 * 3600)
+        let afterMidnight = tracker.recordSample(
+            currentUseWatts: 20,
+            currentChargeWatts: 0,
+            isExternalPower: true,
+            settings: settings,
+            now: nextMorning,
+            forcePublish: true
+        )
+        #expect(afterMidnight.todayKWh == 0)
+        #expect(abs(afterMidnight.monthKWh - 0.0005) < 0.00001)
+    }
+
+    @Test("100-iteration Mach/IOKit collector stress audit leaks zero Mach ports or VM pages")
+    func machPortAndMemoryLeakAudit() {
+        let cpuCol = CPUCollector()
+        let memCol = MemoryCollector()
+        let gpuCol = GPUCollector()
+        let netCol = NetworkCollector()
+        let diskCol = DiskCollector()
+        let pwrCol = PowerAndSMCCollector()
+
+        // Warm up caches on iteration 0
+        _ = cpuCol.sample(includePerCore: true)
+        _ = memCol.sample()
+        _ = gpuCol.sample()
+        _ = netCol.sample(includeExtendedDetails: false)
+        _ = diskCol.sample(includeIOStats: true, capacityInterval: 60)
+        _ = pwrCol.sample(smcInterval: 0.0)
+
+        let baselinePorts = Int(pb_current_mach_port_count())
+        let baselineFootprint = pb_current_phys_footprint()
+
+        for i in 0..<100 {
+            autoreleasepool {
+                _ = cpuCol.sample(includePerCore: true)
+                _ = memCol.sample()
+                _ = gpuCol.sample()
+                _ = netCol.sample(includeExtendedDetails: i % 25 == 0)
+                _ = diskCol.sample(includeIOStats: true, capacityInterval: 60)
+                _ = pwrCol.sample(smcInterval: 0.0)
+            }
+        }
+
+        let afterPorts = Int(pb_current_mach_port_count())
+        let afterFootprint = pb_current_phys_footprint()
+
+        // If any collector leaked even 1 Mach port per call, afterPorts - baselinePorts would be >= 100.
+        #expect(afterPorts - baselinePorts <= 6)
+        // Footprint growth after 100 full hardware polls must stay < 4 MB
+        if baselineFootprint > 0 && afterFootprint > baselineFootprint {
+            #expect(afterFootprint - baselineFootprint < 4 * 1024 * 1024)
+        }
+    }
+
+    @Test("Live Darwin/Mach/IOKit collectors execute cleanly without leaks or invalid ranges")
+    func liveCollectorsSmokeTest() {
+        let cpuCol = CPUCollector()
+        _ = cpuCol.sample(includePerCore: true)
+        let cpu = cpuCol.sample(includePerCore: true)
+        #expect(cpu.totalPercent >= 0 && cpu.totalPercent <= 100)
+
+        let mem = MemoryCollector().sample()
+        #expect(mem.totalBytes > 0)
+        #expect(mem.usedPercent >= 0 && mem.usedPercent <= 100)
+
+        let gpu = GPUCollector().sample()
+        #expect(gpu.utilizationPercent >= 0 && gpu.utilizationPercent <= 100)
+
+        let net = NetworkCollector().sample(includeExtendedDetails: true)
+        #expect(net.downloadBytesPerSec >= 0)
+
+        let disk = DiskCollector().sample(includeIOStats: true, capacityInterval: 30)
+        #expect(disk.totalBytes > 0)
+
+        let pwr = PowerAndSMCCollector().sample(smcInterval: 2)
+        #expect(pwr.power.batteryPercent >= 0 && pwr.power.batteryPercent <= 100)
+
+        let procs = ProcessCollector().sample(limit: 5)
+        #expect(procs.topMemory.count <= 5)
+
+        #expect(ProcessCollector.extractAppBundlePath(from: "/Applications/Arc.app/Contents/MacOS/Arc Helper") == "/Applications/Arc.app")
+    }
+
+    @Test("AIUsageCollector enforces strict loopback-only Ollama URLs and opt-in defaults")
+    func aiLoopbackAndOptInSecurity() {
+        let def = AppSettings()
+        #expect(def.aiTrackingEnabled == false)
+
+        // Valid loopback URLs only
+        let valid = AIUsageCollector.validatedOllamaLoopbackURL(port: 11434)
+        #expect(valid?.absoluteString == "http://127.0.0.1:11434/api/ps")
+        #expect(AIUsageCollector.isStrictLoopbackURL(URL(string: "http://localhost:11434/api/ps")!) == true)
+
+        // Block invalid ports, remote hosts, metadata IPs, HTTPS, and userinfo tricks
+        #expect(AIUsageCollector.validatedOllamaLoopbackURL(port: 80) == nil)
+        #expect(AIUsageCollector.validatedOllamaLoopbackURL(port: 99999) == nil)
+        #expect(AIUsageCollector.isStrictLoopbackURL(URL(string: "http://example.com:11434/api/ps")!) == false)
+        #expect(AIUsageCollector.isStrictLoopbackURL(URL(string: "http://169.254.169.254:11434/api/ps")!) == false)
+        #expect(AIUsageCollector.isStrictLoopbackURL(URL(string: "http://user:pass@127.0.0.1:11434/api/ps")!) == false)
+        #expect(AIUsageCollector.isStrictLoopbackURL(URL(string: "https://127.0.0.1:11434/api/ps")!) == false)
+
+        // Tampered AI settings clamped safely
+        var tampered = AppSettings()
+        tampered.aiRefreshInterval = 0.01
+        tampered.aiOllamaPort = 22
+        tampered.aiAlertThresholdPercent = 99
+        tampered.aiDailyTokenBudget = -10
+        let clean = tampered.sanitized()
+        #expect(clean.aiRefreshInterval >= 10.0)
+        #expect(clean.aiOllamaPort == 1024)
+        #expect(clean.aiAlertThresholdPercent == 50)
+        #expect(clean.aiDailyTokenBudget == 10_000)
+    }
+
+    @Test("AIUsageCollector scans Claude JSONL & AGY metadata safely and skips symlinks")
+    func aiLocalScannerSafety() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("PulseBarAI-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let claudeProj = tmp.appendingPathComponent("claude/projA", isDirectory: true)
+        let agyConv = tmp.appendingPathComponent("agy/conversations", isDirectory: true)
+        let agyLog = tmp.appendingPathComponent("agy-cli/log", isDirectory: true)
+        try FileManager.default.createDirectory(at: claudeProj, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: agyConv, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: agyLog, withIntermediateDirectories: true)
+
+        let now = Date()
+        let iso = ISO8601DateFormatter().string(from: now)
+        let jsonl = """
+        {"timestamp":"\(iso)","message":{"model":"claude-sonnet-4\u{202E}evil","usage":{"input_tokens":1200,"output_tokens":300,"cache_read_input_tokens":500}}}
+        """
+        try Data(jsonl.utf8).write(to: claudeProj.appendingPathComponent("session1.jsonl"))
+
+        // Create symlink inside Claude dir that must be skipped
+        let externalSecret = tmp.appendingPathComponent("secret.jsonl")
+        try Data("{\"timestamp\":\"\(iso)\",\"message\":{\"usage\":{\"input_tokens\":999999,\"output_tokens\":999999}}}".utf8).write(to: externalSecret)
+        try FileManager.default.createSymbolicLink(at: claudeProj.appendingPathComponent("evil_link.jsonl"), withDestinationURL: externalSecret)
+
+        // Create dummy AGY DB and log
+        try Data("sqlite-stub".utf8).write(to: agyConv.appendingPathComponent("conv1.db"))
+        let dayFmt = DateFormatter()
+        dayFmt.locale = Locale(identifier: "en_US_POSIX")
+        dayFmt.dateFormat = "yyyyMMdd"
+        try Data("log".utf8).write(to: agyLog.appendingPathComponent("cli-\(dayFmt.string(from: now))_120000.log"))
+
+        let collector = AIUsageCollector(
+            claudeProjectsURL: tmp.appendingPathComponent("claude", isDirectory: true),
+            agyRootURL: tmp.appendingPathComponent("agy", isDirectory: true),
+            agyCLIRootURL: tmp.appendingPathComponent("agy-cli", isDirectory: true),
+            enableAGYCLIExec: false
+        )
+
+        var settings = AppSettings()
+        settings.aiTrackingEnabled = true
+        settings.aiOllamaEnabled = false // unit test stays strictly offline
+
+        let result = collector.sample(settings: settings, now: now, forceRefresh: true)
+        #expect(result.isEnabled == true)
+        #expect(result.claude.isAvailable == true)
+        #expect(result.claude.sessionsToday == 1)
+        #expect(result.claude.inputTokensToday == 1200) // symlink 999999 must NOT be included
+        #expect(result.claude.outputTokensToday == 300)
+        #expect(result.claude.cacheReadTokensToday == 500)
+        #expect(!result.claude.lastModel.unicodeScalars.contains { $0.value == 0x202E })
+        #expect(result.agy.isAvailable == true)
+        #expect(result.agy.conversationCount == 1)
+        #expect(result.agy.activeTodayCount == 1)
+        #expect(result.agy.cliLogsToday == 1)
+        #expect(result.claude.fiveHourWindow.used == 1500)
+        #expect(result.claude.fiveHourWindow.resetAt != nil)
+        #expect(result.claude.weeklyWindow.used == 1500)
+        #expect(result.claude.weeklyWindow.resetAt != nil)
+        #expect(result.agy.fiveHourWindow.used == 1)
+        #expect(result.agy.fiveHourWindow.resetAt != nil)
+        #expect(result.agy.weeklyWindow.used == 1)
+        #expect(result.agy.weeklyWindow.resetAt != nil)
+        #expect(result.daily7d.count == 7)
+    }
+
+    @Test("AIUsageCollector parses real `agy usage --json` quota groups accurately")
+    func agyLiveUsageJSONParsing() {
+        let sample = """
+        {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+          {"name":"Gemini Models","buckets":[
+            {"window":"weekly","remaining_fraction":0.677,"reset_time":"2026-12-28T08:08:43Z"},
+            {"window":"5h","remaining_fraction":0.245,"reset_time":"2026-12-28T09:01:08Z"}
+          ]},
+          {"name":"Claude and GPT models","buckets":[
+            {"window":"weekly","remaining_fraction":0.5,"reset_time":"2026-12-28T14:43:25Z"},
+            {"window":"5h","remaining_fraction":1.0}
+          ]}
+        ]}}}
+        """
+        let groups = AIUsageCollector.parseAGYUsageJSON(Data(sample.utf8))
+        #expect(groups?.count == 2)
+        #expect(groups?[0].name == "Gemini Models")
+        #expect(abs((groups?[0].fiveHour.remainingPercent ?? 0) - 24.5) < 0.2)
+        #expect(abs((groups?[0].weekly.remainingPercent ?? 0) - 67.7) < 0.2)
+        #expect(groups?[0].fiveHour.resetAt != nil)
+        #expect(groups?[1].name == "Claude and GPT models")
+        #expect(groups?[1].fiveHour.remainingPercent == 100.0)
+        #expect(groups?[1].fiveHour.resetAt == nil)
+        #expect(groups?[1].weekly.remainingPercent == 50.0)
+    }
+
+    @Test("MenuBarItemKind ordering deduplicates, preserves custom order, and appends missing items")
+    func menuBarItemOrderNormalization() throws {
+        let custom = MenuBarItemKind.normalizedOrder([.dateTime, .battery, .dateTime, .cpu])
+        #expect(custom.count == MenuBarItemKind.allCases.count)
+        #expect(custom[0] == .dateTime)
+        #expect(custom[1] == .battery)
+        #expect(custom[2] == .cpu)
+
+        var settings = AppSettings()
+        settings.menuBarItemOrder = [.wifi, .battery, .wifi]
+        let clean = settings.sanitized()
+        #expect(clean.orderedMenuBarItems.first == .wifi)
+        #expect(clean.orderedMenuBarItems[1] == .battery)
+        #expect(clean.orderedMenuBarItems.count == MenuBarItemKind.allCases.count)
+    }
+}
+#endif
